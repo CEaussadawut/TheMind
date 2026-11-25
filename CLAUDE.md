@@ -24,6 +24,6 @@ Read `DUTY.md` in the root of this worktree (it mirrors your matching file in `o
    ```bash
    ./gradlew testDebugUnitTest assembleDebug
    ```
-   Both MUST pass with 0 errors. (JDK 21 is preconfigured in `gradle.properties`; Android SDK is in `local.properties`.)
+   Both MUST pass with 0 errors. (Temurin JDK 21 at `/home/aun/.jdks/temurin-21` is auto-detected in `gradlew` and `gradle.properties`; Android SDK is in `local.properties`.)
 5. **COMMIT CLEANLY ON YOUR BRANCH:**
    Commit all your changes to your worktree's `feat/claude-*` branch (`git status` clean except untracked `DUTY.md` / `local.properties`). Do NOT merge into `main`; the Orchestrator will audit, merge all 4 branches, build, and deploy to the connected vivo V2348 phone.

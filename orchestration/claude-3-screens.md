@@ -31,12 +31,15 @@ Build the complete, effortless, silky-smooth screen flow, reactive `GameViewMode
 
 ### 1. Reactive State & Simulation Coordinator (`ui/state/GameViewModel.kt`)
 Create `MindUiState` and `GameViewModel` (created via a simple `ViewModelProvider.Factory` inside `MindAppRoot` or clean `remember` lifecycle-bound controller with `CoroutineScope` — using `androidx.lifecycle.ViewModel` + `viewModel(factory = ...)` is cleanest so rotation/recomposition preserves live LAN sessions!):
-- **Navigation Routes (`AppScreen`):** `SPLASH`, `HOST_LOBBY`, `JOIN_LOBBY`, `GAME_TABLE`
+- **Navigation Routes (`AppScreen`):** `SPLASH`, `HOST_LOBBY`, `JOIN_LOBBY`, `OFFLINE_2P_SETUP`, `GAME_TABLE`, `OFFLINE_2P_TABLE`
 - **State Managed:**
   - `screen: AppScreen`
   - `playerName: String` (default e.g. `"Player 1"` or generated cosmic alias, editable!)
+  - `secondPlayerName: String` (default `"Player 2"`, used in Offline 2P Same-Phone Mode!)
+  - `secondLocalPlayerId: String?` & `secondPlayerView: PlayerGameView?` (projected live via `engine.projectForPlayer(secondLocalPlayerId)` when playing Offline 2P Same-Phone Mode — zero network needed!)
+  - `offlineBlindMode: Boolean`
   - `joinAddressInput: String` (e.g. `"192.168.1."`), `joinPortInput: String` (`"8080"`), `joinCodeInput: String`
-  - `gameView: PlayerGameView` (projected live from `engine.projectForPlayer(localPlayerId)` in HOST mode, or mirrored from `network.remoteView` in CLIENT mode!)
+  - `gameView: PlayerGameView` (projected live from `engine.projectForPlayer(localPlayerId)` in HOST/Offline mode, or mirrored from `network.remoteView` in CLIENT mode!)
   - `hostInfo: HostSessionInfo?`, `qrBitmap: Bitmap?` (generated via `network.generateQrBitmap(hostInfo.joinUrl, 512)` whenever `hostInfo` updates!)
   - `connectionStatus: ConnectionStatus`, `networkRole: NetworkRole`, `errorBanner: String?`
   - `particleTrigger: ParticleTrigger`, `shaderPulseTrigger: Long`, `isMistakeFlash: Boolean`, `isShurikenSlash: Boolean`
@@ -70,7 +73,8 @@ Design every screen with generous breathing room, `systemBarsPadding()`, crisp A
    - Subtle top-right icon buttons: **Sound Toggle** and **Rules (?)**.
    - Bottom action stack:
      - Primary glowing cyan `GlassActionButton("HOST LAN TABLE")`
-     - Secondary magenta/violet `GlassActionButton("JOIN FRIEND'S TABLE")`
+     - Secondary magenta/violet `GlassActionButton("2P SAME PHONE (OFFLINE)")` (tabletop face-to-face mode on one phone — zero Wi-Fi needed!)
+     - Secondary violet `GlassActionButton("JOIN FRIEND'S TABLE")`
      - Tertiary compact `"SOLO PRACTICE (WITH AI MINDS)"` button (starts a local host lobby with 1 AI Mind pre-seated so a single user can jump into play in 1 tap!).
 
 2. **`LobbyScreen.kt` (Host & Join Screens)**:
@@ -122,7 +126,27 @@ Design every screen with generous breathing room, `systemBarsPadding()`, crisp A
      - `CardHandFan(cards = gameView.myHand, canPlay = gameView.canPlayCard, onPlayLowestCard = ..., onCardHover = ...)`
      - When `myHand.isEmpty()` during `PLAYING`: serene glowing pill *"HAND EMPTY — TRUST YOUR TEAMMATES"*.
 
-4. **`RulesOverlay.kt`**:
+4. **`OfflineTwoPlayerTableScreen.kt` (Offline 2-Player Same-Phone Split Tabletop — NO Wi-Fi Needed!):**
+   - **Offline 2P Setup Screen (`OFFLINE_2P_SETUP`)**: Sleek quick setup card with Player 1 Name (Bottom Seat), Player 2 Name (Top Seat — rotated 180°), Blind Mode toggle, brief visual tip (*"Lay the phone flat between you. Hold PEEK with your hand cupped to secretly check your cards — both players play in real time!"*), and glowing `"START 2P TABLE"` button!
+   - **GameViewModel Offline 2P Wiring**:
+     - Initializes `engine.initLobby("local-p1", p1Name, "LOCAL")` + `engine.dispatch(PlayerIntent.JoinPlayer("local-p2", p2Name, isAi = false))` + optional `SetBlindMode` + `StartGame("local-p1")` — completely offline (calls `network.stopAll()`, zero Wi-Fi/socket needed!), runs the local 33ms `engine.tick()` loop, and updates BOTH `gameView = engine.projectForPlayer("local-p1")` AND `secondPlayerView = engine.projectForPlayer("local-p2")`!
+     - Exposes `dispatchForPlayer(playerId: String, intent: PlayerIntent)` so Top Seat (`local-p2`) and Bottom Seat (`local-p1`) act completely independently!
+   - **Face-to-Face Dual Split Layout (`OFFLINE_2P_TABLE`)** built specifically for a portrait 1080×2400 phone laid flat on a table:
+     - **Top Seat (Player 2 — `Modifier.graphicsLayer { rotationZ = 180f }` so Player 2 reads everything upright from across the table!):**
+       - Compact seat header (Player 2 name, card count, Shuriken propose button!).
+       - **Hold-to-Peek Privacy Hand**: Renders `CardHandFan(cards = p2View.myHand, canPlay = p2View.canPlayCard, isFaceDown = !p2Peeking, onPlayLowestCard = { dispatchForPlayer(p2Id, PlayLowestCard(p2Id)) })` — cards stay **FACE DOWN** by default so Player 1 can NEVER see them!
+       - Dedicated tactile **"HOLD TO PEEK"** thumb pad (`awaitEachGesture { awaitFirstDown(); p2Peeking = true; waitForUpOrCancellation(); p2Peeking = false }`) AND dedicated **"PLAY LOWEST"** button (or direct tap/drag on the lowest card!) so Player 2 can peek privately under a cupped hand and slam their card down at any instant!
+       - During `CONCENTRATING`: Player 2's glowing **"HOLD TO SYNC"** pad dispatches `SetTableTouch(p2Id, true/false)` independently via multi-touch!
+       - During `SHURIKEN_VOTE`: Inline Agree / Decline buttons right in Player 2's rotated half!
+     - **Center Shared Cosmic Altar (horizontal divider band right between both players!):**
+       - Displays the shared **Level Badge** (`LevelBadgeCard`), **Lives** (`LifeRabbitCard`s), **Throwing Stars** (`ShurikenCard`s), and the **Central Played Card** (`MindNumberCard`) plus compact Pause/Rules/Exit buttons on the edges!
+       - During `CONCENTRATING`: Displays a luminous **Dual Sync Bridge** progress bar/glow pulsing between Top & Bottom as BOTH thumbs press simultaneously (multi-touch works natively because Top and Bottom have independent `pointerInput` scopes!).
+       - During `MISTAKE_REVEAL`, `LEVEL_COMPLETE`, `BLIND_REVEAL`, `VICTORY`, `DEFEAT`: Clean shared center overlay with large Continue / Next Level / Enter Blind Mode / Play Again actions!
+     - **Bottom Seat (Player 1 — upright `0°`):**
+       - Exact mirror of Top Seat for `local-p1` (`gameView`, independent `p1Peeking` Hold-to-Peek privacy thumb pad, `CardHandFan(isFaceDown = !p1Peeking)`, Play Lowest, Shuriken propose/vote, and Concentration Hold pad)!
+     - **Smart Privacy Option**: Subtle `"PEEKING"` glow indicator when a player holds Peek; both players' cards stay safely hidden the millisecond their thumb lifts!
+
+5. **`RulesOverlay.kt`**:
    - Clean, gorgeous modal bottom sheet / overlay detailing the exact rules of *The Mind*:
      - The Golden Rule (Absolute Silence, No Turns)
      - Setup Table (2P: 12 Lvls / 2 Lives, 3P: 10 Lvls / 3 Lives, 4P: 8 Lvls / 4 Lives — all start with 1 Shuriken)

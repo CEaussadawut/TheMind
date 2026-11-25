@@ -251,6 +251,7 @@ fun CardHandFan(
     canPlay: Boolean,
     onPlayLowestCard: () -> Unit,
     onCardHover: (Int) -> Unit = {},
+    isFaceDown: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -264,6 +265,7 @@ fun CardHandFan(
                 value = cardVal,
                 isPlayable = canPlay && isLowest,
                 isHighlighted = canPlay && isLowest,
+                isFaceDown = isFaceDown,
                 onClick = if (canPlay && isLowest) onPlayLowestCard else { { onCardHover(cardVal) } },
                 modifier = Modifier.width(if (isLowest) 108.dp else 94.dp)
             )

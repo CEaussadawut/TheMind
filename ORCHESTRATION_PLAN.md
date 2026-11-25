@@ -2,6 +2,7 @@
 
 **Game:** *The Mind* (Wolfgang Warsch / Oliver Freudenreich — NSV / Pandasaurus Games)
 **Target Device:** vivo V2348 (`10AE7P1P3Y0010X`), Android 16 (API 36), 1080×2400 AMOLED, `arm64-v8a`
+**Modes:** Local Wi-Fi / LAN Multiplayer (Host Phone + QR Browser/APK Join) · **Offline 2-Player Same-Phone Split Tabletop (180° Face-to-Face + Hold-to-Peek)** · Solo Practice with 6 AI Minds · Official Blind Mode
 **Stack:** Native Android (Kotlin + Jetpack Compose + AGSL RuntimeShaders + Embedded Ktor CIO LAN HTTP/WebSocket + Matching Mobile Web Companion + Procedural PCM Audio & Haptics)
 **Orchestrator:** Antigravity (Gemini 4)
 

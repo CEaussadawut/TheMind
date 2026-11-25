@@ -70,8 +70,22 @@ Build genuinely gorgeous, GPU-accelerated AGSL (`RuntimeShader`) effects that ru
    - Designed like the real physical **Level Card** of *The Mind*: sleek dark cosmic glass frame, bold `LEVEL X` numeral with subtle `/ maxLevel`, slim glowing progress bar, golden crown/eclipse trim when `isBlindMode == true`, and a crisp **bottom-right reward medallion** showing a tiny thumbnail of `art_life_rabbit` (for `LIFE`) or `art_shuriken_card` (for `SHURIKEN`)!
 
 ### 3. 120Hz Interactive `CardHandFan`
+Keep signature:
+```kotlin
+fun CardHandFan(
+    cards: List<Int>,
+    canPlay: Boolean,
+    onPlayLowestCard: () -> Unit,
+    onCardHover: (Int) -> Unit = {},
+    isFaceDown: Boolean = false,
+    modifier: Modifier = Modifier
+)
+```
 - Displays 1 to 12 sorted cards in a **true organic curved tabletop arc** (cards fan gently across an arc with subtle rotation `-12°..+12°` and gentle Y-curve lift at center!).
 - Adapts spacing smoothly from 1 card (large hero card) up to 12 cards (tighter legible fan so ALL 12 numbers remain clearly visible on a 1080px-wide phone!).
+- **Privacy Flip Support (`isFaceDown: Boolean = false`) for Offline 2P Same-Phone Mode**:
+  - When `isFaceDown == true`, all cards smoothly 3D Y-flip to `MindCardBack` (hiding values from the player sitting across the table!), while STILL allowing the lowest card (index 0) to glow gently and be played via tap/drag when `canPlay == true`!
+  - Toggling `isFaceDown` (when the player holds/releases their Peek button) produces a silky 180ms 3D Y-axis card flip animation across the hand!
 - **Lowest Card (index 0) Hero Interaction**:
   - Slightly elevated with a luminous breathing cyan-white halo and tiny `"PLAY"` / upward chevron glow cue when `canPlay == true`.
   - Supports **smooth Drag-Upward-to-Throw** (`detectDragGestures`): dragging card 0 upward follows the finger with spring damping, scales up slightly, displays a glowing cosmic launch trail/arc, and once dragged past `-90.dp` fires `onPlayLowestCard()`!

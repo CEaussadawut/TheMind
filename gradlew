@@ -1,5 +1,10 @@
 #!/bin/sh
 
+if [ -z "${JAVA_HOME:-}" ] && [ -x "/home/aun/.jdks/temurin-21/bin/java" ]; then
+    JAVA_HOME="/home/aun/.jdks/temurin-21"
+    export JAVA_HOME
+fi
+
 #
 # Copyright © 2015-2021 the original authors.
 #

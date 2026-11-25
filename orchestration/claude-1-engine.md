@@ -130,6 +130,7 @@ Write comprehensive, deterministic JUnit tests (using seeded `Random` & fake clo
 - Shuriken unanimous execution, single-decline cancellation, shuriken finishing a level
 - Blind mode face-down hiding, chronological sequential reveal, out-of-order penalties, and `ContinueIntoBlindMode`
 - Privacy projection anti-cheat check & AI Mind fair-play play execution!
+- **Offline 2-Player Same-Phone Mode (`2 humans, 0 AI`)**: verify two local human players (`isAi = false`) both calling `SetTableTouch(p1, true)` + `SetTableTouch(p2, true)` simultaneously to complete Concentration, independent `projectForPlayer("p1")` and `projectForPlayer("p2")` projections keeping hands strictly isolated, simultaneous `PlayLowestCard`, and 2-human unanimous `Shuriken` proposal/agreement/decline!
 
 ## Verification & Commit
 ```bash
