@@ -1,44 +1,16 @@
 package com.themind.game.ui.components
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.themind.game.R
 import com.themind.game.core.contract.MindPalette
 import com.themind.game.core.contract.ParticleTrigger
@@ -47,15 +19,25 @@ import com.themind.game.core.model.MistakeSummary
 import com.themind.game.core.model.PlayerPublicInfo
 import com.themind.game.core.model.VoteState
 import com.themind.game.ui.shaders.CosmicShaderBackdrop
+import com.themind.game.ui.shaders.rememberLoopPhase
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
- * BASELINE STUBS WITH FROZEN PUBLIC SIGNATURES — EXCLUSIVE TO CLAUDE #2.
+ * The Mind component suite (Claude #2 — Graphics). FROZEN PUBLIC SIGNATURES.
  *
- * IMPORTANT FOR CLAUDE #2:
- * Keep every public composable function name and parameter list below 100% compatible
- * (you may add optional parameters with defaults, never break existing call sites),
- * and upgrade every visual to museum-grade 120Hz Compose + AGSL artwork!
+ * Every public composable below keeps the exact name and parameter list of the orchestration
+ * contract; implementations live in the sibling files of this package:
+ * - CardRendering.kt — number card face, card back, 3D flip
+ * - HandFan.kt — curved drag-to-throw hand
+ * - ConcentrationOrb.kt — the "touch the table" altar
+ * - MindParticles.kt — 120 fps particle engine
+ * - HudCards.kt — life, shuriken and level cards
+ * - PresenceAndOverlays.kt — player pods, shuriken vote, mistake reveal
+ * - GlassSurfaces.kt — frosted glass panel / button primitives
  */
+
+/** Full-screen cosmic table: breathing backdrop art + AGSL nebula and telepathic FX. */
 @Composable
 fun CosmicBackground(
     tension: Float = 0f,
@@ -65,13 +47,24 @@ fun CosmicBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val backdrop = rememberArt(R.drawable.art_table_backdrop)
+    val drift = rememberLoopPhase(durationMillis = 28_000, label = "backdrop_drift")
     Box(modifier = modifier.fillMaxSize().background(MindPalette.VoidIndigo)) {
-        Image(
-            painter = painterResource(id = R.drawable.art_table_backdrop),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().alpha(0.88f)
-        )
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            // A barely-perceptible slow zoom keeps the sacred-geometry table alive.
+            val breathe = 1.012f + 0.012f * sin(drift.value * 2f * PI.toFloat())
+            scale(breathe, pivot = center) {
+                drawArtCover(backdrop, alpha = 0.92f)
+            }
+            drawRect(
+                Brush.verticalGradient(
+                    0f to MindPalette.VoidIndigo.copy(alpha = 0.55f),
+                    0.18f to Color.Transparent,
+                    0.82f to Color.Transparent,
+                    1f to MindPalette.VoidIndigo.copy(alpha = 0.65f)
+                )
+            )
+        }
         CosmicShaderBackdrop(
             tension = tension,
             pulseTrigger = pulseTrigger,
@@ -82,6 +75,12 @@ fun CosmicBackground(
     }
 }
 
+/**
+ * Tactile number card: artwork, number-spectrum aura, dual corner indices + hero numeral,
+ * animated foil sheen when playable/highlighted, crimson fracture when [isErrorCard], and a
+ * smooth 3D Y-axis flip whenever [isFaceDown] changes. Size it with a width (or height) modifier;
+ * it keeps a 2:3 playing-card aspect ratio.
+ */
 @Composable
 fun MindNumberCard(
     value: Int,
@@ -92,97 +91,37 @@ fun MindNumberCard(
     isErrorCard: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
-    if (isFaceDown) {
-        MindCardBack(modifier = modifier)
-        return
-    }
-    val borderColor = when {
-        isErrorCard -> MindPalette.CrimsonFracture
-        isHighlighted -> MindPalette.AstralCyan
-        isPlayable -> MindPalette.RabbitWhite.copy(alpha = 0.85f)
-        else -> MindPalette.GlassBorder
-    }
-    val shape = RoundedCornerShape(18.dp)
-    Box(
-        modifier = modifier
-            .aspectRatio(2f / 3f)
-            .clip(shape)
-            .border(if (isHighlighted || isErrorCard) 2.5.dp else 1.5.dp, borderColor, shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.art_number_card_bg),
-            contentDescription = "Card $value",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-        Text(
-            text = value.toString(),
-            color = MindPalette.RabbitWhite.copy(alpha = 0.85f),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
-        )
-        Text(
-            text = value.toString(),
-            color = MindPalette.RabbitWhite,
-            fontSize = 42.sp,
-            fontWeight = FontWeight.Black,
-            modifier = Modifier.align(Alignment.Center)
-        )
-        Text(
-            text = value.toString(),
-            color = MindPalette.RabbitWhite.copy(alpha = 0.85f),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
-        )
-    }
+    MindCardView(
+        value = value,
+        modifier = modifier,
+        faceDown = isFaceDown,
+        playable = isPlayable,
+        highlighted = isHighlighted,
+        error = isErrorCard,
+        elevation = if (isHighlighted || isPlayable) 16.dp else 10.dp,
+        onClick = onClick
+    )
 }
 
+/** Luxury indigo card back with a breathing silver-cyan inner rim glow. */
 @Composable
 fun MindCardBack(
     modifier: Modifier = Modifier,
     glowIntensity: Float = 0.4f
 ) {
-    val shape = RoundedCornerShape(18.dp)
-    Box(
-        modifier = modifier
-            .aspectRatio(2f / 3f)
-            .clip(shape)
-            .border(1.5.dp, MindPalette.AstralCyan.copy(alpha = glowIntensity.coerceIn(0.2f, 1f)), shape)
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.art_card_back),
-            contentDescription = "The Mind Card Back",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-    }
+    MindCardBackView(modifier = modifier, glowIntensity = glowIntensity)
 }
 
+/** Life card (36×52 dp by default): radiant while alive, cracked obsidian once lost. */
 @Composable
 fun LifeRabbitCard(
     isAlive: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(10.dp)
-    Box(
-        modifier = modifier
-            .size(width = 36.dp, height = 52.dp)
-            .clip(shape)
-            .alpha(if (isAlive) 1f else 0.22f)
-            .border(1.dp, if (isAlive) MindPalette.CosmicMagenta else MindPalette.MistMuted, shape)
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.art_life_rabbit),
-            contentDescription = "Life",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-    }
+    LifeRabbitCardView(isAlive = isAlive, modifier = modifier)
 }
 
+/** Throwing-star card (40×56 dp by default). Tappable only while [available] and [onClick] is set. */
 @Composable
 fun ShurikenCard(
     available: Boolean,
@@ -190,24 +129,10 @@ fun ShurikenCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
-    val shape = RoundedCornerShape(10.dp)
-    Box(
-        modifier = modifier
-            .size(width = 40.dp, height = 56.dp)
-            .clip(shape)
-            .alpha(if (available) 1f else 0.22f)
-            .border(1.5.dp, if (available) MindPalette.AstralCyan else MindPalette.MistMuted, shape)
-            .then(if (available && onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.art_shuriken_card),
-            contentDescription = "Throwing Star",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-    }
+    ShurikenCardView(available = available, isPulsing = isPulsing, modifier = modifier, onClick = onClick)
 }
 
+/** HUD level card with progress bar, golden eclipse trim in Blind Mode, and a reward medallion. */
 @Composable
 fun LevelBadgeCard(
     level: Int,
@@ -216,35 +141,21 @@ fun LevelBadgeCard(
     isBlindMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = MindPalette.GlassSurface,
-        border = BorderStroke(1.dp, if (isBlindMode) MindPalette.SolarGold else MindPalette.GlassBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = if (isBlindMode) "BLIND LVL $level/$maxLevel" else "LEVEL $level / $maxLevel",
-                color = MindPalette.RabbitWhite,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 13.sp,
-                letterSpacing = 1.5.sp
-            )
-            if (reward != LevelReward.NONE) {
-                Text(
-                    text = if (reward == LevelReward.LIFE) "+1 LIFE REWARD" else "+1 SHURIKEN REWARD",
-                    color = if (reward == LevelReward.LIFE) MindPalette.NeonRose else MindPalette.AstralCyan,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp
-                )
-            }
-        }
-    }
+    LevelBadgeView(level = level, maxLevel = maxLevel, reward = reward, isBlindMode = isBlindMode, modifier = modifier)
 }
 
+/**
+ * The player's hand as an organic curved tabletop arc (1–12 cards).
+ *
+ * - Card 0 (the lowest) is raised with a breathing halo; when [canPlay] it can be tapped, or
+ *   dragged upward past the throw line (90 dp) / flung, to fire [onPlayLowestCard].
+ * - Pressing any higher card lifts it for inspection and calls [onCardHover] (skipped while
+ *   [isFaceDown], so pitched hover audio can never leak a hidden value).
+ * - [isFaceDown] flips the whole hand to card backs with a 180 ms 3D Y-flip (2P same-phone peek);
+ *   the lowest card still glows and stays playable.
+ *
+ * Fills the available width; height is a stable ~230 dp (or less if the parent constrains it).
+ */
 @Composable
 fun CardHandFan(
     cards: List<Int>,
@@ -254,25 +165,21 @@ fun CardHandFan(
     isFaceDown: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy((-18).dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        cards.forEachIndexed { index, cardVal ->
-            val isLowest = index == 0
-            MindNumberCard(
-                value = cardVal,
-                isPlayable = canPlay && isLowest,
-                isHighlighted = canPlay && isLowest,
-                isFaceDown = isFaceDown,
-                onClick = if (canPlay && isLowest) onPlayLowestCard else { { onCardHover(cardVal) } },
-                modifier = Modifier.width(if (isLowest) 108.dp else 94.dp)
-            )
-        }
-    }
+    HandFan(
+        cards = cards,
+        canPlay = canPlay,
+        onPlayLowestCard = onPlayLowestCard,
+        onCardHover = onCardHover,
+        isFaceDown = isFaceDown,
+        modifier = modifier
+    )
 }
 
+/**
+ * Sacred-geometry "touch the table" altar (240 dp by default). Press-and-hold reports
+ * `onTouchChanged(true)` instantly and `false` once every finger lifts (or the orb leaves
+ * composition mid-hold).
+ */
 @Composable
 fun ConcentrationOrb(
     progress: Float,
@@ -283,100 +190,40 @@ fun ConcentrationOrb(
     onTouchChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = CircleShape
-    Box(
+    ConcentrationOrbView(
+        progress = progress,
+        isLocalTouching = isLocalTouching,
+        players = players,
+        level = level,
+        isBlindMode = isBlindMode,
+        onTouchChanged = onTouchChanged,
         modifier = modifier
-            .size(210.dp)
-            .clip(shape)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        if (isLocalTouching) MindPalette.AstralCyan.copy(alpha = 0.55f) else MindPalette.CosmicViolet.copy(alpha = 0.35f),
-                        MindPalette.DeepCosmos.copy(alpha = 0.88f)
-                    )
-                )
-            )
-            .border(2.5.dp, if (isLocalTouching) MindPalette.AstralCyan else MindPalette.CosmicMagenta, shape)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        onTouchChanged(true)
-                        tryAwaitRelease()
-                        onTouchChanged(false)
-                    }
-                )
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = if (isBlindMode) "BLIND LEVEL $level" else "LEVEL $level",
-                color = MindPalette.AstralCyan,
-                fontWeight = FontWeight.Black,
-                fontSize = 18.sp,
-                letterSpacing = 2.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = if (isLocalTouching) "SYNCING ${(progress * 100).toInt()}%" else "HOLD TO SYNC\nTHE MIND",
-                color = MindPalette.RabbitWhite,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                textAlign = TextAlign.Center
-            )
-        }
-    }
+    )
 }
 
+/** Frosted-glass avatar pods for every seated mind, with live focus-tension halos. */
 @Composable
 fun PlayerPresenceBar(
     players: List<PlayerPublicInfo>,
     localPlayerId: String,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-    ) {
-        players.forEach { player ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MindPalette.GlassSurface,
-                border = BorderStroke(
-                    1.dp,
-                    if (player.id == localPlayerId) MindPalette.AstralCyan else Color(player.avatarColorHex).copy(alpha = 0.6f)
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = player.name.take(10),
-                        color = MindPalette.RabbitWhite,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
-                    )
-                    Text(
-                        text = "${player.cardCount} cards",
-                        color = MindPalette.MistSilver,
-                        fontSize = 10.sp
-                    )
-                }
-            }
-        }
-    }
+    PresenceBar(players = players, localPlayerId = localPlayerId, modifier = modifier)
 }
 
+/**
+ * Full-screen particle layer. Fires a burst whenever [trigger]'s id changes (the value current
+ * at first composition is treated as already played). Never intercepts touches.
+ */
 @Composable
 fun MindParticlesOverlay(
     trigger: ParticleTrigger,
     modifier: Modifier = Modifier
 ) {
-    // Baseline no-op; Claude #2 upgrades with full 60/120fps Canvas particle burst system!
-    Box(modifier = modifier.fillMaxSize())
+    ParticlesOverlay(trigger = trigger, modifier = modifier)
 }
 
+/** Luxury cosmic glass pill with top specular highlight, inner glow and spring press (0.96). */
 @Composable
 fun GlassActionButton(
     text: String,
@@ -385,28 +232,10 @@ fun GlassActionButton(
     accentColor: Color = MindPalette.AstralCyan,
     enabled: Boolean = true
 ) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.height(54.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = accentColor.copy(alpha = 0.22f),
-            contentColor = MindPalette.RabbitWhite,
-            disabledContainerColor = MindPalette.GlassSurface.copy(alpha = 0.3f),
-            disabledContentColor = MindPalette.MistMuted
-        ),
-        border = BorderStroke(1.5.dp, if (enabled) accentColor else MindPalette.MistMuted.copy(alpha = 0.4f))
-    ) {
-        Text(
-            text = text,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 1.8.sp,
-            fontSize = 14.sp
-        )
-    }
+    GlassButton(text = text, onClick = onClick, modifier = modifier, accentColor = accentColor, enabled = enabled)
 }
 
+/** Frosted modal for the unanimous throwing-star vote, with live per-player vote chips. */
 @Composable
 fun ShurikenVoteOverlay(
     proposedByName: String,
@@ -415,53 +244,21 @@ fun ShurikenVoteOverlay(
     onVote: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.padding(24.dp),
-        shape = RoundedCornerShape(24.dp),
-        color = MindPalette.DeepCosmos.copy(alpha = 0.95f),
-        border = BorderStroke(1.5.dp, MindPalette.AstralCyan)
-    ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text("THROWING STAR", color = MindPalette.AstralCyan, fontWeight = FontWeight.Black, fontSize = 20.sp)
-            Spacer(Modifier.height(6.dp))
-            Text("$proposedByName proposes discarding everyone's lowest card.", color = MindPalette.MistSilver, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                GlassActionButton("DECLINE", { onVote(false) }, accentColor = MindPalette.CrimsonFracture, enabled = localVote == VoteState.PENDING)
-                GlassActionButton("AGREE", { onVote(true) }, accentColor = MindPalette.AstralCyan, enabled = localVote == VoteState.PENDING)
-            }
-        }
-    }
+    ShurikenVoteView(
+        proposedByName = proposedByName,
+        players = players,
+        localVote = localVote,
+        onVote = onVote,
+        modifier = modifier
+    )
 }
 
+/** Crimson frosted modal showing the mistimed card, every discarded lower card, and lives left. */
 @Composable
 fun MistakeRevealBanner(
     summary: MistakeSummary,
     onContinue: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.padding(24.dp),
-        shape = RoundedCornerShape(24.dp),
-        color = MindPalette.DeepCosmos.copy(alpha = 0.96f),
-        border = BorderStroke(2.dp, MindPalette.CrimsonFracture)
-    ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text("MIND OUT OF SYNC", color = MindPalette.CrimsonFracture, fontWeight = FontWeight.Black, fontSize = 20.sp)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "${summary.playedByName} played ${summary.playedCard} too early! -1 Life (${summary.livesRemaining} left)",
-                color = MindPalette.RabbitWhite,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(16.dp))
-            GlassActionButton("CONTINUE", onContinue, accentColor = MindPalette.CrimsonFracture)
-        }
-    }
+    MistakeBannerView(summary = summary, onContinue = onContinue, modifier = modifier)
 }
