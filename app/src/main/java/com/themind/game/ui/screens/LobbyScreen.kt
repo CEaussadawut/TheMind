@@ -181,12 +181,13 @@ private fun LanJoinCard(state: MindUiState, roomCode: String) {
                 SectionLabel("Join URL")
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = info?.joinUrl ?: if (state.lanUnavailable) "Wi-Fi needed" else "Opening table…",
+                    text = info?.let { "http://${it.ipAddress}:${it.port}" }
+                        ?: if (state.lanUnavailable) "Wi-Fi needed" else "Opening table…",
                     color = MindPalette.RabbitWhite,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
