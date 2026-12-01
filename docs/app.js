@@ -56,12 +56,18 @@
   // ------------------------------------------------------------------------------------------
 
   var store = loadStore();
+  var params = new URLSearchParams(location.search);
   var PERSONALITIES = Object.keys(MindEngine.Personalities);
+  var MODES = ['solo', 'duo', 'online'];
   var SEATS = ['p1', 'p2'];
 
   var S = {
     engine: null,
-    mode: store.mode === 'duo' ? 'duo' : 'solo',
+    net: null,
+    invite: MindRoom.normalizeCode(params.get('room')),
+    setupError: '',
+    confirmAction: null,
+    mode: MODES.indexOf(store.mode) !== -1 ? store.mode : 'solo',
     minds: sanitizeMinds(store.minds),
     playerId: 'p1',
     view: null,
@@ -82,6 +88,7 @@
     seatStarArmedUntil: { p1: 0, p2: 0 },
     seatKeys: { p1: '', p2: '' }
   };
+  if (S.invite) S.mode = 'online';
 
   function sanitizeMinds(list) {
     var picked = (Array.isArray(list) ? list : ['ZEN', 'ORACLE']).filter(function (p, i, all) {
@@ -356,22 +363,34 @@
     play: function (id) { return { type: 'play_lowest_card', playerId: id || S.playerId }; },
     propose: function (id) { return { type: 'propose_shuriken', playerId: id || S.playerId }; },
     vote: function (agree, id) { return { type: 'vote_shuriken', playerId: id || S.playerId, agree: !!agree }; },
-    ack: function () { return { type: 'acknowledge_overlay', playerId: S.playerId }; },
-    blind: function () { return { type: 'continue_blind_mode', requesterId: S.playerId }; },
-    restart: function () { return { type: 'restart_game', requesterId: S.playerId }; },
+    ack: function () { return withPhase({ type: 'acknowledge_overlay', playerId: S.playerId }); },
+    blind: function () { return withPhase({ type: 'continue_blind_mode', requesterId: S.playerId }); },
+    restart: function () { return withPhase({ type: 'restart_game', requesterId: S.playerId }); },
     lobby: function () { return { type: 'return_to_lobby', requesterId: S.playerId }; }
   };
 
+  /** Overlay buttons name the screen they answer, so a host ignores a tap that arrives late. */
+  function withPhase(intent) {
+    if (S.view) {
+      intent.phase = S.view.phase;
+      intent.level = S.view.level;
+    }
+    return intent;
+  }
+
   function send(intent) {
+    if (S.net && S.net.role === 'guest') return guestSend(intent);
     if (!S.engine) return false;
     S.engine.dispatch(intent);
     return true;
   }
 
   function startGame(config) {
+    closeNet();
     var engine = new MindEngine.Engine();
     S.engine = engine;
     S.mode = config.mode;
+    S.playerId = 'p1';
     S.view = S.view2 = S.prevView = null;
     S.touching = false;
     S.seatHold = { p1: false, p2: false };
@@ -406,21 +425,29 @@
   }
 
   function endGame() {
+    closeNet();
+    hideBanner();
     S.engine = null;
     S.view = S.view2 = S.prevView = null;
+    S.playerId = 'p1';
     S.touching = false;
     S.seatHold = { p1: false, p2: false };
     body.style.setProperty('--tension', '0');
     scheduleRender();
   }
 
-  // Fixed ~30 Hz simulation clock; pauses while hidden or while a modal is open.
+  function isHosting() { return !!(S.net && S.net.role === 'host'); }
+
+  // ~30 Hz simulation clock. Local games pause while hidden or behind a modal; an online host
+  // keeps the room running for everyone (hidden tabs tick about once a second).
   var lastTick = 0;
   setInterval(function () {
     var t = performance.now();
-    var dt = lastTick ? Math.min(t - lastTick, 100) : 0;
+    var online = isHosting();
+    var dt = lastTick ? Math.min(t - lastTick, online ? 1000 : 100) : 0;
     lastTick = t;
-    if (!S.engine || S.paused || document.hidden || dt <= 0) return;
+    if (!S.engine || dt <= 0) return;
+    if (!online && (S.paused || document.hidden)) return;
     if (S.engine.phase !== 'LOBBY') S.engine.tick(dt);
   }, 33);
 
@@ -431,7 +458,562 @@
       return;
     }
     Sound.unlock();
+    // Phones often drop the link while asleep: rejoin the seat right away on wake.
+    var net = S.net;
+    if (net && net.role === 'guest' && net.welcomed && !(net.conn && net.conn.open) && !net.retryTimer) {
+      net.attempts = 0;
+      reconnectGuest(net);
+    }
   });
+
+  window.addEventListener('beforeunload', function (ev) {
+    if (isHosting() && S.net.room && S.net.room.guestCount() > 0) {
+      ev.preventDefault();
+      ev.returnValue = '';
+    }
+  });
+
+  // ------------------------------------------------------------------------------------------
+  // Online rooms (peer-to-peer over WebRTC via PeerJS)
+  // ------------------------------------------------------------------------------------------
+  // The host's page runs the engine and serves each guest only its own view (docs/room.js);
+  // guests are thin clients speaking the LAN wire protocol over a WebRTC data channel.
+
+  var LIBS = {
+    peer: {
+      src: 'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js',
+      integrity: 'sha256-dgTYwxvsTxNLDRXC2AsdCV6hivAFNU9DnxQpH817QWg=',
+      ready: function () { return window.Peer || (window.peerjs && window.peerjs.Peer); }
+    },
+    qr: {
+      src: 'https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.js',
+      integrity: 'sha256-eeyG+ChWAFsciHkFz8z8++w4Icphx/1alS+qX3ePeRw=',
+      ready: function () { return window.qrcode; }
+    }
+  };
+  var libLoads = {};
+  var PEER_OPTIONS = { debug: 0 };
+  var GUEST_RETRY_MS = [800, 1500, 2500, 4000, 6000, 8000];
+  var SEAT_KEY = 'themind.web.seat';
+
+  /** Loads a pinned, integrity-checked library only when online play needs it. */
+  function loadLib(name) {
+    var lib = LIBS[name];
+    if (lib.ready()) return Promise.resolve(lib.ready());
+    if (!libLoads[name]) {
+      libLoads[name] = new Promise(function (resolve, reject) {
+        var script = document.createElement('script');
+        script.src = lib.src;
+        script.integrity = lib.integrity;
+        script.crossOrigin = 'anonymous';
+        script.async = true;
+        script.onload = function () { if (lib.ready()) resolve(lib.ready()); else reject(new Error(name)); };
+        script.onerror = function () {
+          delete libLoads[name];
+          script.remove();
+          reject(new Error(name));
+        };
+        document.head.appendChild(script);
+      });
+    }
+    return libLoads[name];
+  }
+
+  function loadSeat() {
+    try { return JSON.parse(sessionStorage.getItem(SEAT_KEY) || 'null'); } catch (e) { return null; }
+  }
+  function saveSeat(seat) {
+    try { sessionStorage.setItem(SEAT_KEY, JSON.stringify(seat)); } catch (e) { /* private mode */ }
+  }
+  function clearSeat() {
+    try { sessionStorage.removeItem(SEAT_KEY); } catch (e) { /* private mode */ }
+  }
+
+  function shareUrl(code) { return location.origin + location.pathname + '?room=' + code; }
+
+  function clearInvite() {
+    S.invite = null;
+    if (location.search) history.replaceState(null, '', location.pathname);
+  }
+
+  /** Tears down any room connection (host or guest) without touching the local view. */
+  function closeNet() {
+    var net = S.net;
+    if (!net) return;
+    S.net = null;
+    net.closed = true;
+    clearTimeout(net.retryTimer);
+    clearTimeout(net.connectTimer);
+    if (net.room) net.room.close();
+    if (net.conn) { try { net.conn.close(); } catch (e) { /* already closed */ } }
+    // Give a final room_closed message a moment to flush before the peer goes away.
+    if (net.peer) setTimeout(function () { try { net.peer.destroy(); } catch (e) { /* gone */ } }, 400);
+  }
+
+  /** A room could not be opened or joined: back to setup with the reason. */
+  function netFail(message) {
+    closeNet();
+    hideBanner();
+    S.engine = null;
+    S.view = S.prevView = null;
+    S.setupError = message;
+    scheduleRender();
+  }
+
+  function notice(title, text) {
+    $('notice-title').textContent = title;
+    $('notice-text').textContent = text;
+    openModal('notice-modal');
+  }
+
+  function watchSignaling(net, peer) {
+    // Lost the matchmaking server: open data channels keep working, but reconnect so the
+    // room stays reachable for new or returning players.
+    peer.on('disconnected', function () {
+      setTimeout(function () {
+        if (S.net === net && !peer.destroyed && peer.disconnected) {
+          try { peer.reconnect(); } catch (e) { /* retried on the next drop */ }
+        }
+      }, 1500);
+    });
+  }
+
+  // -------------------------------------------------------------- Hosting
+
+  function hostRoom(name) {
+    closeNet();
+    S.setupError = '';
+    S.engine = null;
+    S.view = S.prevView = null;
+    S.mode = 'online';
+    S.playerId = 'p1';
+    var net = { role: 'host', name: name, code: null, peer: null, room: null, attempts: 0 };
+    S.net = net;
+    scheduleRender();
+    loadLib('peer').then(function (Peer) {
+      if (S.net === net) openHostPeer(net, Peer);
+    }, function () {
+      if (S.net === net) netFail('Could not load the online module. Check your internet connection and try again.');
+    });
+  }
+
+  function openHostPeer(net, Peer) {
+    var code = MindRoom.randomCode();
+    var peer = new Peer(MindRoom.peerIdFor(code), PEER_OPTIONS);
+    net.peer = peer;
+    net.code = code;
+    peer.on('open', function () {
+      if (S.net !== net || net.peer !== peer || net.room) return;
+      beginHostedLobby(net, code);
+    });
+    peer.on('connection', function (conn) {
+      if (S.net === net && net.room) acceptGuest(net, conn);
+      else conn.close();
+    });
+    peer.on('error', function (err) {
+      if (S.net !== net || net.peer !== peer) return;
+      if (!net.room) {
+        if (err.type === 'unavailable-id' && net.attempts++ < 5) {
+          peer.destroy();
+          openHostPeer(net, Peer);
+          return;
+        }
+        netFail('Could not open an online room (' + err.type + '). Check your connection and try again.');
+        return;
+      }
+      if (/network|server-error|socket/.test(err.type)) toast('Matchmaking server unreachable — reconnecting…', true);
+    });
+    watchSignaling(net, peer);
+  }
+
+  function beginHostedLobby(net, code) {
+    var engine = new MindEngine.Engine();
+    S.engine = engine;
+    S.view = S.view2 = S.prevView = null;
+    S.pileKey = S.overlayKey = '';
+    $('hand').textContent = '';
+    engine.on('state', function () {
+      if (S.engine !== engine) return;
+      S.view = engine.projectForPlayer('p1');
+      scheduleRender();
+    });
+    engine.initLobby('p1', net.name, code);
+    engine.on('event', function (e) { if (S.engine === engine) onGameEvent(e); });
+    net.room = new MindRoom.RoomHost(engine, { hostId: 'p1', hostName: net.name, roomCode: code });
+    clearInvite();
+    scheduleRender();
+  }
+
+  function acceptGuest(net, conn) {
+    var link = {
+      send: function (message) { if (conn.open) conn.send(message); },
+      close: function () { setTimeout(function () { try { conn.close(); } catch (e) { /* gone */ } }, 250); }
+    };
+    conn.on('data', function (message) { if (S.net === net && net.room) net.room.receive(link, message); });
+    conn.on('close', function () { if (S.net === net && net.room) net.room.drop(link); });
+    conn.on('error', function () { if (S.net === net && net.room) net.room.drop(link); });
+  }
+
+  function hostEngine() {
+    return isHosting() && S.net.room ? S.engine : null;
+  }
+
+  function closeRoom() {
+    endGame();
+  }
+
+  // -------------------------------------------------------------- Joining
+
+  function joinRoom(code, name) {
+    closeNet();
+    S.setupError = '';
+    S.engine = null;
+    S.view = S.prevView = null;
+    S.mode = 'online';
+    S.playerId = null;
+    var seat = loadSeat();
+    var net = {
+      role: 'guest',
+      code: code,
+      name: name,
+      peer: null,
+      conn: null,
+      welcomed: false,
+      attempts: 0,
+      hostName: '',
+      lastMessageAt: now(),
+      playerId: seat && seat.room === code ? seat.playerId : null
+    };
+    S.net = net;
+    scheduleRender();
+    loadLib('peer').then(function (Peer) {
+      if (S.net !== net) return;
+      var peer = new Peer(PEER_OPTIONS);
+      net.peer = peer;
+      peer.on('open', function () { if (S.net === net && !net.conn) connectToHost(net); });
+      peer.on('error', function (err) {
+        if (S.net !== net) return;
+        if (err.type === 'peer-unavailable') {
+          if (net.welcomed) guestLost(net, 'The host left, so the room has closed.');
+          else netFail('Room ' + code + ' was not found. Check the code, or ask the host for a fresh link.');
+        } else if (!net.welcomed && !net.conn) {
+          netFail('Could not reach the matchmaking server (' + err.type + '). Check your connection and try again.');
+        }
+      });
+      watchSignaling(net, peer);
+    }, function () {
+      if (S.net === net) netFail('Could not load the online module. Check your internet connection and try again.');
+    });
+  }
+
+  function connectToHost(net) {
+    var conn = net.peer.connect(MindRoom.peerIdFor(net.code), { reliable: true, serialization: 'json' });
+    net.conn = conn;
+    clearTimeout(net.connectTimer);
+    net.connectTimer = setTimeout(function () {
+      if (S.net === net && net.conn === conn && !conn.open) {
+        try { conn.close(); } catch (e) { /* gone */ }
+        onGuestLinkLost(net, conn);
+      }
+    }, 15000);
+    conn.on('open', function () {
+      if (S.net !== net || net.conn !== conn) return;
+      clearTimeout(net.connectTimer);
+      net.lastMessageAt = now();
+      conn.send({ type: 'hello', name: net.name, playerId: net.playerId || undefined });
+    });
+    conn.on('data', function (message) {
+      if (S.net !== net || net.conn !== conn) return;
+      net.lastMessageAt = now();
+      onHostMessage(net, message);
+    });
+    conn.on('close', function () { onGuestLinkLost(net, conn); });
+    conn.on('error', function () { onGuestLinkLost(net, conn); });
+  }
+
+  function onHostMessage(net, message) {
+    switch (message && message.type) {
+      case 'welcome':
+        net.welcomed = true;
+        net.attempts = 0;
+        net.playerId = message.assignedPlayerId;
+        net.hostName = message.hostName || '';
+        S.playerId = message.assignedPlayerId;
+        saveSeat({ room: net.code, playerId: net.playerId });
+        hideBanner();
+        scheduleRender();
+        break;
+      case 'server_state':
+        if (message.view) {
+          S.view = message.view;
+          scheduleRender();
+        }
+        break;
+      case 'server_event':
+        if (message.event) onGameEvent(message.event);
+        break;
+      case 'error_notice':
+        if (net.welcomed) {
+          toast(message.message || 'Action refused', true);
+        } else {
+          net.refused = true;
+          netFail(message.message || 'The host refused the connection.');
+        }
+        break;
+      case 'room_closed':
+        net.refused = true;
+        guestLost(net, message.reason || 'The host closed the room.');
+        break;
+    }
+  }
+
+  function onGuestLinkLost(net, conn) {
+    if (S.net !== net || net.conn !== conn || net.closed || net.refused) return;
+    net.conn = null;
+    clearTimeout(net.connectTimer);
+    reconnectGuest(net);
+  }
+
+  function reconnectGuest(net) {
+    clearTimeout(net.retryTimer);
+    net.retryTimer = 0;
+    if (net.attempts >= GUEST_RETRY_MS.length) {
+      if (net.welcomed) guestLost(net, 'Lost the connection to the room.');
+      else netFail('Could not connect to room ' + net.code + '. Some networks block direct connections — try another Wi-Fi or mobile data.');
+      return;
+    }
+    if (net.welcomed) showBanner('Connection lost — reconnecting…');
+    net.retryTimer = setTimeout(function () {
+      net.retryTimer = 0;
+      if (S.net !== net || net.conn) return;
+      if (net.peer.disconnected) {
+        try { net.peer.reconnect(); } catch (e) { /* the open handler reconnects */ }
+        return; // 'open' fires again and connects to the host
+      }
+      connectToHost(net);
+    }, GUEST_RETRY_MS[net.attempts++]);
+  }
+
+  function guestSend(intent) {
+    var net = S.net;
+    if (!net.welcomed || !net.conn || !net.conn.open) {
+      toast('Not connected to the room', true);
+      return false;
+    }
+    try {
+      net.conn.send({ type: 'client_intent', intent: intent });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** The room ended or became unreachable after we had joined it. */
+  function guestLost(net, reason) {
+    if (S.net !== net) return;
+    clearSeat();
+    clearInvite();
+    endGame();
+    notice('Room closed', reason);
+  }
+
+  function leaveRoom() {
+    clearSeat();
+    clearInvite();
+    endGame();
+  }
+
+  // Heartbeats both ways; a silent link is closed and (for guests) rejoined.
+  setInterval(function () {
+    var net = S.net;
+    if (!net) return;
+    if (net.role === 'host') {
+      if (net.room) net.room.heartbeat();
+      return;
+    }
+    var conn = net.conn;
+    if (!conn || !conn.open) return;
+    try { conn.send({ type: 'heartbeat' }); } catch (e) { /* closing */ }
+    if (net.welcomed && now() - net.lastMessageAt > 13000) {
+      try { conn.close(); } catch (e) { /* gone */ }
+      onGuestLinkLost(net, conn);
+    }
+  }, 4000);
+
+  function showBanner(text) {
+    $('conn-text').textContent = text;
+    $('conn-banner').hidden = false;
+  }
+
+  function hideBanner() { $('conn-banner').hidden = true; }
+
+  $('conn-leave').addEventListener('click', function () { Sound.tick(); leaveRoom(); });
+
+  // -------------------------------------------------------------- Lobby view
+
+  function renderLobby(v) {
+    var net = S.net;
+    var hosting = net.role === 'host';
+    $('lobby-room').textContent = net.code || '····';
+    if (hosting) {
+      renderShare(net);
+    } else {
+      $('lobby-title').textContent = net.welcomed ? (net.hostName ? net.hostName + '’s room' : 'Connected') : 'Connecting…';
+      $('lobby-wait').textContent = net.welcomed ? 'waiting for the host to begin…' : 'reaching room ' + net.code + '…';
+    }
+
+    var players = v && v.players ? v.players : [];
+    $('lobby-count').textContent = players.length + ' / 4';
+    reconcile($('lobby-roster'), players, function (p) { return p.id; }, function () {
+      var li = el('li');
+      li.appendChild(el('span', 'avatar'));
+      li.appendChild(el('span', 'name'));
+      li.appendChild(el('span', 'tags'));
+      var kick = el('button', 'kick', '×');
+      kick.type = 'button';
+      kick.addEventListener('click', function () {
+        Sound.tick();
+        hostRemove(li.dataset.key);
+      });
+      li.appendChild(kick);
+      return li;
+    }, function (li, p) {
+      li.style.setProperty('--accent', hexColor(p.avatarColorHex));
+      li.children[1].textContent = p.name;
+      li.classList.toggle('is-me', p.id === S.playerId);
+      li.classList.toggle('is-offline', !p.isConnected);
+      var tags = li.children[2];
+      var wanted = [];
+      if (p.isHost) wanted.push(['HOST', 'tag tag-host']);
+      if (p.id === S.playerId) wanted.push(['YOU', 'tag tag-you']);
+      if (p.isAi) wanted.push([(p.aiPersonality || 'AI') + ' MIND', 'tag tag-ai']);
+      if (!p.isConnected && !p.isAi) wanted.push(['OFFLINE', 'tag tag-off']);
+      var sig = JSON.stringify(wanted);
+      if (tags.dataset.sig !== sig) {
+        tags.dataset.sig = sig;
+        tags.textContent = '';
+        wanted.forEach(function (t) { tags.appendChild(el('span', t[1], t[0])); });
+      }
+      var kick = li.children[3];
+      kick.hidden = !hosting || p.isHost;
+      kick.setAttribute('aria-label', 'Remove ' + p.name);
+    });
+
+    var free = !hosting || players.length >= 4 ? [] : PERSONALITIES.filter(function (key) {
+      return !players.some(function (p) { return p.isAi && p.aiPersonality === key; });
+    });
+    $('add-ai').hidden = !free.length;
+    reconcile($('ai-add-row'), free, function (key) { return key; }, function (key) {
+      var info = MindEngine.Personalities[key];
+      var chip = el('button', 'ai-add');
+      chip.type = 'button';
+      chip.style.setProperty('--accent', hexColor(info.accentHex));
+      chip.title = info.tagline;
+      chip.appendChild(el('span', 'mind-dot'));
+      chip.appendChild(document.createTextNode('+ ' + info.displayName));
+      chip.addEventListener('click', function () {
+        Sound.tick();
+        hostAddAi(key);
+      });
+      return chip;
+    }, function () {});
+
+    var n = players.length;
+    $('lobby-rules').textContent = n < 2
+      ? 'Waiting for at least one more mind'
+      : n + ' Minds · Levels 1–' + Rules.maxLevelFor(n) + ' · ' + Rules.livesFor(n) + ' Lives · 1 Throwing Star';
+    $('lobby-blind-toggle').checked = !!(v && v.isBlindMode);
+    $('lobby-blind').hidden = !(v && v.isBlindMode);
+    var ready = hosting && !!net.room && n >= 2;
+    $('lobby-start').disabled = !ready;
+    $('lobby-hint').textContent = !net.room
+      ? ''
+      : n < 2 ? 'Share the link, or add an AI Mind to begin' : 'Friends can still join until you begin';
+  }
+
+  function renderShare(net) {
+    var url = net.room ? shareUrl(net.code) : '';
+    $('share-url').textContent = url || 'Opening your room…';
+    $('copy-link').disabled = !url;
+    $('share-link').hidden = !url || typeof navigator.share !== 'function';
+    var box = $('share-qr');
+    if (url && net.qrFor !== url) {
+      net.qrFor = url;
+      box.textContent = '';
+      loadLib('qr').then(function (qrcode) {
+        if (S.net !== net) return;
+        var qr = qrcode(0, 'M');
+        qr.addData(url);
+        qr.make();
+        box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+        box.hidden = false;
+      }, function () { box.hidden = true; });
+    }
+  }
+
+  function selectShareUrl() {
+    var range = document.createRange();
+    range.selectNodeContents($('share-url'));
+    var selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  $('copy-link').addEventListener('click', function () {
+    var net = S.net;
+    if (!net || !net.room) return;
+    Sound.unlock();
+    var url = shareUrl(net.code);
+    var fallback = function () {
+      selectShareUrl();
+      toast('Copy the highlighted link');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(function () { toast('Link copied — send it to your friends'); }, fallback);
+    } else {
+      fallback();
+    }
+  });
+
+  $('share-link').addEventListener('click', function () {
+    var net = S.net;
+    if (!net || !net.room || typeof navigator.share !== 'function') return;
+    navigator.share({ title: 'The Mind', text: 'Join my room in The Mind (code ' + net.code + ')', url: shareUrl(net.code) })
+      .catch(function () { /* dismissed */ });
+  });
+
+  $('lobby-start').addEventListener('click', function () {
+    var engine = hostEngine();
+    if (!engine) return;
+    Sound.unlock();
+    engine.dispatch({ type: 'start_game', requesterId: 'p1' });
+  });
+
+  $('lobby-blind-toggle').addEventListener('change', function (ev) {
+    var engine = hostEngine();
+    if (engine) engine.dispatch({ type: 'set_blind_mode', enabled: ev.target.checked });
+  });
+
+  function hostAddAi(key) {
+    var engine = hostEngine();
+    if (!engine) return;
+    engine.dispatch({
+      type: 'join_player',
+      playerId: 'ai-' + key.toLowerCase(),
+      name: MindEngine.Personalities[key].displayName,
+      isAi: true,
+      aiPersonality: key
+    });
+  }
+
+  function hostRemove(playerId) {
+    var engine = hostEngine();
+    if (!engine || playerId === 'p1') return;
+    var seat = engine.projectForPlayer('p1').players.filter(function (p) { return p.id === playerId; })[0];
+    if (!seat) return;
+    if (seat.isAi) engine.dispatch({ type: 'remove_player', playerId: playerId });
+    else S.net.room.kick(playerId);
+  }
 
   // ------------------------------------------------------------------------------------------
   // Game events -> sound, haptics, VFX
@@ -569,11 +1151,15 @@
     picker.appendChild(chip);
   });
 
+  var joinCode = $('join-code');
+  if (S.invite) joinCode.value = S.invite;
+
   document.querySelectorAll('.mode-tab').forEach(function (tab) {
     tab.addEventListener('click', function () {
       Sound.unlock();
       Sound.tick();
       S.mode = tab.dataset.mode;
+      S.setupError = '';
       saveStore({ mode: S.mode });
       scheduleRender();
     });
@@ -584,25 +1170,81 @@
     renderSetup();
   });
 
+  joinCode.addEventListener('input', function () {
+    var pos = joinCode.selectionStart;
+    joinCode.value = joinCode.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+    try { joinCode.setSelectionRange(pos, pos); } catch (e) { /* ignore */ }
+  });
+  joinCode.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault(); // Enter here joins; it must not submit the form (which hosts).
+    tryJoin();
+  });
+  $('join-btn').addEventListener('click', function () { tryJoin(); });
+
+  $('invite-dismiss').addEventListener('click', function () {
+    Sound.tick();
+    clearInvite();
+    S.mode = 'solo';
+    S.setupError = '';
+    scheduleRender();
+  });
+
   function cleanName(input) { return input.value.replace(/\s+/g, ' ').trim().slice(0, 20); }
+
+  function setupError(message, field) {
+    S.setupError = message;
+    renderSetup();
+    if (field) field.focus();
+  }
+
+  function tryJoin() {
+    Sound.unlock();
+    var name = cleanName(setupName);
+    var code = MindRoom.normalizeCode(joinCode.value);
+    if (!name) return setupError('Choose a name so your teammates know you', setupName);
+    if (!code) return setupError('Enter the 4-letter room code', joinCode);
+    saveStore({ name: name });
+    if (document.activeElement) document.activeElement.blur();
+    joinRoom(code, name);
+  }
 
   $('setup-form').addEventListener('submit', function (ev) {
     ev.preventDefault();
     Sound.unlock();
+    saveStore({ name: cleanName(setupName), name2: cleanName(setupName2), blind: setupBlind.checked, mode: S.mode, minds: S.minds });
+    if (S.mode === 'online') {
+      if (S.invite) return tryJoin();
+      if (!cleanName(setupName)) return setupError('Choose a name so your teammates know you', setupName);
+      if (document.activeElement) document.activeElement.blur();
+      hostRoom(cleanName(setupName));
+      return;
+    }
+    S.setupError = '';
     var name = cleanName(setupName) || (S.mode === 'duo' ? 'North' : 'You');
     var name2 = cleanName(setupName2) || 'South';
-    saveStore({ name: cleanName(setupName), name2: cleanName(setupName2), blind: setupBlind.checked, mode: S.mode, minds: S.minds });
     if (document.activeElement) document.activeElement.blur();
     startGame({ mode: S.mode, name: name, name2: name2, minds: S.minds.slice(), blind: setupBlind.checked });
   });
 
   function renderSetup() {
+    var invited = !!S.invite;
     body.dataset.mode = S.mode;
+    body.dataset.invite = invited ? '1' : '0';
     document.querySelectorAll('.mode-tab').forEach(function (tab) {
       var on = tab.dataset.mode === S.mode;
       tab.classList.toggle('is-active', on);
       tab.setAttribute('aria-checked', on ? 'true' : 'false');
     });
+    $('invite-code').textContent = S.invite || '';
+    $('start-btn').querySelector('.btn-label').textContent = S.mode === 'online' ? 'HOST A ROOM' : 'BEGIN EXPERIMENT';
+    var joinBtn = $('join-btn');
+    joinBtn.classList.toggle('btn-primary', invited);
+    joinBtn.classList.toggle('btn-glow', invited);
+    joinBtn.classList.toggle('btn-violet', !invited);
+    var status = $('setup-status');
+    status.textContent = S.setupError;
+    status.classList.toggle('is-error', !!S.setupError);
     $('name-label').textContent = S.mode === 'duo' ? 'First player (bottom seat)' : 'Your mind name';
     picker.querySelectorAll('.mind-chip').forEach(function (chip) {
       var on = S.minds.indexOf(chip.dataset.personality) !== -1;
@@ -1160,6 +1802,12 @@
       : (v.shurikenProposedByName || 'A mind') + ' proposes a throwing star';
   }
 
+  /** Victory / defeat exit: local games go back to setup, a host to the room lobby, a guest leaves. */
+  function lobbyButton() {
+    if (S.net && S.net.role === 'guest') return button('LEAVE ROOM', 'btn-ghost', function () { leaveRoom(); });
+    return button(S.net ? 'BACK TO LOBBY' : 'CHANGE SETUP', 'btn-ghost', function () { send(Intent.lobby()); });
+  }
+
   // ------------------------------------------------------------------------------------------
   // Overlays
   // ------------------------------------------------------------------------------------------
@@ -1358,7 +2006,7 @@
     var actions = el('div', 'ov-actions');
     if (!v.isBlindMode) actions.appendChild(button('ENTER BLIND MODE', 'btn-magenta', function () { send(Intent.blind()); }));
     actions.appendChild(button('PLAY AGAIN', 'btn-primary', function () { send(Intent.restart()); }));
-    actions.appendChild(button('CHANGE SETUP', 'btn-ghost', function () { send(Intent.lobby()); }));
+    actions.appendChild(lobbyButton());
     card.appendChild(actions);
   }
 
@@ -1368,7 +2016,7 @@
     card.appendChild(el('p', 'ov-text', 'The minds reached level ' + v.level + ' of ' + v.maxLevel + '.'));
     var actions = el('div', 'ov-actions');
     actions.appendChild(button('RETRY FROM LEVEL 1', 'btn-primary', function () { send(Intent.restart()); }));
-    actions.appendChild(button('CHANGE SETUP', 'btn-ghost', function () { send(Intent.lobby()); }));
+    actions.appendChild(lobbyButton());
     card.appendChild(actions);
   }
 
@@ -1424,6 +2072,13 @@
     body.dataset.muted = S.muted ? '1' : '0';
     document.querySelectorAll('.mute-btn use').forEach(function (u) { u.setAttribute('href', S.muted ? '#i-muted' : '#i-sound'); });
     body.dataset.mode = S.mode;
+    body.dataset.role = S.net ? S.net.role : '';
+    if (S.net && (!v || v.phase === 'LOBBY')) {
+      body.dataset.phase = 'LOBBY';
+      setView('lobby');
+      renderLobby(v);
+      return;
+    }
     if (!v || v.phase === 'LOBBY') {
       if (v) endGame();
       body.dataset.phase = 'LOBBY';
@@ -1443,7 +2098,7 @@
 
   function openModal(id) {
     $(id).hidden = false;
-    S.paused = true;
+    S.paused = true; // only local games pause; an online room keeps running for everyone
     if (S.touching) releaseOrb();
     SEATS.forEach(function (seat) { if (S.seatHold[seat]) seatRelease(seat); });
     var primary = $(id).querySelector('.btn-primary, .btn-ghost');
@@ -1468,16 +2123,61 @@
   document.querySelectorAll('.modal').forEach(function (m) {
     m.addEventListener('click', function (ev) { if (ev.target === m) closeModals(); });
   });
-  $('exit-btn').addEventListener('click', function () {
+  function confirmAction(opts) {
+    $('confirm-eyebrow').textContent = opts.eyebrow;
+    $('confirm-title').textContent = opts.title;
+    $('confirm-text').textContent = opts.text;
+    $('confirm-leave').textContent = opts.action;
+    S.confirmAction = opts.onConfirm;
+    openModal('confirm-modal');
+  }
+
+  /** Exit button: end a local game, close a hosted room, or leave someone else's room. */
+  function requestLeave() {
     Sound.unlock();
     Sound.tick();
+    var net = S.net;
     var v = S.view;
+    if (net && net.role === 'host') {
+      var guests = net.room ? net.room.guestCount() : 0;
+      if (!guests) { closeRoom(); return; }
+      confirmAction({
+        eyebrow: 'CLOSE THE ROOM',
+        title: 'End the room for everyone?',
+        text: guests === 1 ? 'Your guest will be disconnected.' : 'All ' + guests + ' guests will be disconnected.',
+        action: 'CLOSE ROOM',
+        onConfirm: closeRoom
+      });
+      return;
+    }
+    if (net) {
+      if (!v || v.phase === 'LOBBY' || v.phase === 'VICTORY' || v.phase === 'DEFEAT') { leaveRoom(); return; }
+      confirmAction({
+        eyebrow: 'LEAVE THE ROOM',
+        title: 'Leave this game?',
+        text: 'Your teammates will be stuck without your cards.',
+        action: 'LEAVE',
+        onConfirm: leaveRoom
+      });
+      return;
+    }
     if (!v || v.phase === 'VICTORY' || v.phase === 'DEFEAT') { endGame(); return; }
-    openModal('confirm-modal');
-  });
+    confirmAction({
+      eyebrow: 'LEAVE THE TABLE',
+      title: 'End this game?',
+      text: 'Your progress on this run will be lost.',
+      action: 'LEAVE',
+      onConfirm: endGame
+    });
+  }
+
+  $('exit-btn').addEventListener('click', requestLeave);
+  document.querySelectorAll('[data-leave]').forEach(function (b) { b.addEventListener('click', requestLeave); });
   $('confirm-leave').addEventListener('click', function () {
+    var action = S.confirmAction;
+    S.confirmAction = null;
     closeModals();
-    endGame();
+    if (action) action();
   });
 
   var DUO_KEYS = {
@@ -1570,4 +2270,11 @@
   if (/[?&]debug\b/.test(location.search)) window.__mind = S;
 
   render();
+
+  // Reloading the page mid-game: take the same seat back automatically.
+  (function rejoin() {
+    var seat = loadSeat();
+    var name = (store.name || '').trim();
+    if (S.invite && seat && seat.room === S.invite && name) joinRoom(S.invite, name);
+  })();
 })();

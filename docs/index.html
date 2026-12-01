@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="The Mind" />
   <meta name="format-detection" content="telephone=no" />
-  <meta name="description" content="Play The Mind in your browser: a silent cooperative card game. Sync with AI Minds or a friend on the same screen — no talking, no turns, just timing." />
+  <meta name="description" content="Play The Mind in your browser: a silent cooperative card game. Host an online room for friends, sync with AI Minds, or share one screen — no talking, no turns, just timing." />
   <meta property="og:title" content="The Mind — play in your browser" />
   <meta property="og:description" content="A silent cooperative card game. Play cards 1–100 in ascending order without a word." />
   <meta property="og:image" content="art/art_title_rabbit.jpg" />
@@ -47,10 +47,12 @@
     </header>
 
     <form class="glass join-card setup-card" id="setup-form" autocomplete="off" novalidate>
-      <div class="mode-tabs" role="radiogroup" aria-label="Who is playing">
-        <button type="button" class="mode-tab" role="radio" data-mode="solo">With AI Minds</button>
-        <button type="button" class="mode-tab" role="radio" data-mode="duo">2 players · 1 screen</button>
+      <div class="mode-tabs" role="radiogroup" aria-label="How you are playing">
+        <button type="button" class="mode-tab" role="radio" data-mode="solo">AI Minds</button>
+        <button type="button" class="mode-tab" role="radio" data-mode="duo">Same screen</button>
+        <button type="button" class="mode-tab" role="radio" data-mode="online">Online room</button>
       </div>
+      <p class="invite-line invite-only">You're invited to room <strong id="invite-code">----</strong></p>
 
       <label class="field">
         <span class="field-label" id="name-label">Your mind name</span>
@@ -69,20 +71,91 @@
         <div class="mind-picker" id="mind-picker"></div>
       </fieldset>
 
-      <label class="switch-row">
+      <div class="online-only online-box">
+        <div class="join-row">
+          <input id="join-code" class="code-input" type="text" maxlength="4" autocomplete="off" autocapitalize="characters"
+                 spellcheck="false" enterkeyhint="go" placeholder="CODE" aria-label="Room code" />
+          <button type="button" class="btn btn-violet" id="join-btn">JOIN ROOM</button>
+        </div>
+        <p class="online-note">Or host a room and send the link — friends join from any browser, on any network.</p>
+      </div>
+
+      <label class="switch-row local-only">
         <input type="checkbox" id="setup-blind" />
         <span class="switch" aria-hidden="true"></span>
         <span class="switch-text"><strong>Blind Mode</strong><small>Cards go down face-down and are checked when the level ends</small></span>
       </label>
 
-      <p class="rules-line" id="setup-rules"></p>
+      <p class="rules-line local-only" id="setup-rules"></p>
+      <p class="form-status" id="setup-status" role="status" aria-live="polite"></p>
 
       <button type="submit" class="btn btn-primary btn-glow" id="start-btn">
         <span class="btn-label">BEGIN EXPERIMENT</span>
       </button>
-      <button type="button" class="btn btn-ghost" data-open-rules>How to play</button>
+      <button type="button" class="btn btn-ghost not-invite" data-open-rules>How to play</button>
+      <button type="button" class="btn btn-ghost invite-only" id="invite-dismiss">Play on my own instead</button>
     </form>
     <p class="footnote">Unofficial fan-made adaptation of <em>The Mind</em> by Wolfgang Warsch.<br />Not affiliated with NSV or Pandasaurus Games — buy the real card game!</p>
+  </section>
+
+  <!-- ============================== ONLINE LOBBY ============================== -->
+  <section class="view view-lobby" id="view-lobby" aria-labelledby="lobby-heading">
+    <header class="topbar">
+      <div class="room-pill" aria-label="Room code"><span>ROOM</span><strong id="lobby-room">····</strong></div>
+      <div class="hud-tools">
+        <button type="button" class="icon-btn mute-btn" aria-label="Toggle sound"><svg><use href="#i-sound"/></svg></button>
+        <button type="button" class="icon-btn" aria-label="How to play" data-open-rules><svg><use href="#i-help"/></svg></button>
+        <button type="button" class="icon-btn" aria-label="Leave the room" data-leave><svg><use href="#i-exit"/></svg></button>
+      </div>
+    </header>
+
+    <h2 class="sr-only" id="lobby-heading">Online room</h2>
+
+    <div class="glass share-card host-only">
+      <div class="share-top">
+        <div class="qr" id="share-qr" aria-hidden="true"></div>
+        <div class="share-text">
+          <p class="share-title">Invite your minds</p>
+          <p class="share-note">Send this link. Friends join from any browser, on any network. Keep this page open while you play.</p>
+        </div>
+      </div>
+      <p class="share-url" id="share-url">Opening your room…</p>
+      <div class="share-actions">
+        <button type="button" class="btn btn-cyan" id="copy-link" disabled>COPY LINK</button>
+        <button type="button" class="btn btn-violet" id="share-link" hidden>SHARE</button>
+      </div>
+    </div>
+
+    <div class="guest-only guest-wait">
+      <div class="waiting-orb" aria-hidden="true">
+        <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span>
+        <img src="art/art_title_rabbit.jpg" alt="" class="waiting-rabbit" decoding="async" />
+      </div>
+      <p class="lobby-title" id="lobby-title">Connecting…</p>
+      <p class="lobby-wait" id="lobby-wait">reaching the room…</p>
+    </div>
+
+    <div class="glass roster-card">
+      <div class="roster-head">
+        <h3>Seated Minds</h3>
+        <span class="count-pill" id="lobby-count">1 / 4</span>
+      </div>
+      <ul class="roster" id="lobby-roster"></ul>
+      <div class="host-only add-ai" id="add-ai">
+        <p class="field-label">Fill a seat with an AI Mind</p>
+        <div class="ai-add-row" id="ai-add-row"></div>
+      </div>
+      <p class="rules-line" id="lobby-rules"></p>
+      <label class="switch-row host-only lobby-switch">
+        <input type="checkbox" id="lobby-blind-toggle" />
+        <span class="switch" aria-hidden="true"></span>
+        <span class="switch-text"><strong>Blind Mode</strong><small>Cards go down face-down and are checked when the level ends</small></span>
+      </label>
+      <p class="blind-badge guest-only" id="lobby-blind" hidden><strong>BLIND MODE</strong> · cards are played face-down and checked at the end of each level</p>
+    </div>
+
+    <button type="button" class="btn btn-primary btn-glow host-only lobby-start" id="lobby-start" disabled>BEGIN EXPERIMENT</button>
+    <p class="lobby-hint host-only" id="lobby-hint"></p>
   </section>
 
   <!-- ============================== TABLE ============================== -->
@@ -166,6 +239,8 @@
         <h3>Levels &amp; rewards</h3>
         <p>In level <i>n</i> everyone holds <i>n</i> cards. 2 players: 12 levels &amp; 2 lives · 3 players: 10 levels &amp; 3 lives · 4 players: 8 levels &amp; 4 lives. Everyone starts with 1 throwing star.</p>
         <p>Clearing levels 2, 5 and 8 earns a <b>throwing star</b>; levels 3, 6 and 9 earn a <b>life</b> (max 5 lives, 3 stars).</p>
+        <h3>Online rooms</h3>
+        <p>Choose <b>Online room</b> and host: you get a link and a 4-letter code. Friends open the link in any browser to take a seat, and you can fill empty seats with AI Minds. Your page runs the game for everyone, so keep it open until you finish.</p>
         <h3>Throwing stars</h3>
         <p>Tap a star to propose it. If <b>everyone</b> agrees, each player discards their lowest card face-up — a lifeline when the team is stuck.</p>
         <h3>Blind Mode</h3>
@@ -182,9 +257,9 @@
 
   <div class="overlay modal" id="confirm-modal" hidden>
     <div class="glass overlay-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-      <p class="ov-eyebrow">LEAVE THE TABLE</p>
+      <p class="ov-eyebrow" id="confirm-eyebrow">LEAVE THE TABLE</p>
       <h2 class="ov-title" id="confirm-title">End this game?</h2>
-      <p class="ov-text">Your progress on this run will be lost.</p>
+      <p class="ov-text" id="confirm-text">Your progress on this run will be lost.</p>
       <div class="ov-actions is-row">
         <button type="button" class="btn btn-ghost" data-close-modal>STAY</button>
         <button type="button" class="btn btn-magenta" id="confirm-leave">LEAVE</button>
@@ -192,11 +267,27 @@
     </div>
   </div>
 
+  <div class="overlay modal" id="notice-modal" hidden>
+    <div class="glass overlay-card" role="alertdialog" aria-modal="true" aria-labelledby="notice-title">
+      <p class="ov-eyebrow">ONLINE ROOM</p>
+      <h2 class="ov-title" id="notice-title">Room closed</h2>
+      <p class="ov-text" id="notice-text"></p>
+      <div class="ov-actions"><button type="button" class="btn btn-primary" data-close-modal>OK</button></div>
+    </div>
+  </div>
+
+  <div class="conn-banner" id="conn-banner" hidden>
+    <span class="conn-dot"></span>
+    <span id="conn-text">Reconnecting…</span>
+    <button type="button" class="btn btn-ghost btn-small" id="conn-leave">Leave</button>
+  </div>
+
   <div class="fx-layer" id="fx-layer" aria-hidden="true"></div>
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
   <noscript><p class="noscript">The Mind needs JavaScript enabled.</p></noscript>
   <script src="engine.js" defer></script>
+  <script src="room.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>
