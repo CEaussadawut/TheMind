@@ -130,6 +130,9 @@ class GameViewModel(
     private val clientOutbox = Channel<PlayerIntent>(Channel.UNLIMITED)
     private val touchingSeats = mutableSetOf<String>()
 
+    /** Per seat: until when a first tap on a Question card is waiting for its confirming tap. */
+    private val questionArmedUntil = mutableMapOf<String, Long>()
+
     private var muteJob: Job? = null
     private var mistakeFlashJob: Job? = null
     private var shurikenFlashJob: Job? = null
@@ -543,6 +546,25 @@ class GameViewModel(
         dispatchForPlayer(playerId, PlayerIntent.ProposeShuriken(playerId))
     }
 
+    fun askQuestion() = askQuestionFor(state.localPlayerId)
+
+    /**
+     * Spending a Question card pauses the whole table and cannot be taken back, so the first tap
+     * only arms it and a second tap within 2.5 s confirms.
+     */
+    fun askQuestionFor(playerId: String) {
+        if (viewFor(playerId)?.canAskQuestion != true) return
+        audio.onButtonTap()
+        val now = System.currentTimeMillis()
+        if (now > (questionArmedUntil[playerId] ?: 0L)) {
+            questionArmedUntil[playerId] = now + QUESTION_CONFIRM_WINDOW_MS
+            showToast("Tap the question card again to pause and talk")
+            return
+        }
+        questionArmedUntil.remove(playerId)
+        dispatchForPlayer(playerId, PlayerIntent.AskQuestion(playerId))
+    }
+
     fun voteShuriken(agree: Boolean) = voteShurikenFor(state.localPlayerId, agree)
 
     fun voteShurikenFor(playerId: String, agree: Boolean) {
@@ -814,6 +836,7 @@ class GameViewModel(
     }
 
     companion object {
+        private const val QUESTION_CONFIRM_WINDOW_MS: Long = 2_500L
         const val TICK_MS: Long = 33L
         const val MAX_TICK_MS: Long = 250L
         const val SILENCE_TENSION_FULL_MS: Long = 9_000L

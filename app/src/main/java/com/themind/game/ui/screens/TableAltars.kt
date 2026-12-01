@@ -65,6 +65,7 @@ import com.themind.game.core.model.PlayerPublicInfo
 import com.themind.game.ui.components.GlassActionButton
 import com.themind.game.ui.components.LifeRabbitCard
 import com.themind.game.ui.components.MindNumberCard
+import com.themind.game.ui.components.QuestionCard
 import com.themind.game.ui.components.ShurikenCard
 
 /*
@@ -278,6 +279,74 @@ internal fun ShurikenRow(
     }
 }
 
+@Composable
+internal fun QuestionRow(
+    questions: Int,
+    modifier: Modifier = Modifier,
+    cardModifier: Modifier = Modifier,
+    isPulsing: Boolean = false,
+    onAsk: (() -> Unit)? = null,
+    spacing: Dp = 4.dp
+) {
+    val capacity = maxOf(questions, GameRules.STARTING_QUESTIONS).coerceAtMost(GameRules.MAX_QUESTIONS)
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(spacing)) {
+        repeat(capacity) { index ->
+            val available = index < questions
+            QuestionCard(
+                available = available,
+                isPulsing = isPulsing && available,
+                onClick = if (available) onAsk else null,
+                modifier = cardModifier
+            )
+        }
+    }
+}
+
+/** Question time: play is paused while the players ask each other anything; anyone resumes. */
+@Composable
+internal fun QuestionTimePanel(
+    askedByName: String?,
+    onResume: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    GlassPanel(
+        modifier = modifier,
+        borderColor = MindPalette.SolarGold.copy(alpha = 0.8f),
+        contentPadding = 22.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            SectionLabel("Question card", color = MindPalette.SolarGold)
+            Spacer(Modifier.height(6.dp))
+            PanelTitle("${(askedByName ?: "A mind").uppercase()} HAS A QUESTION", MindPalette.RabbitWhite, 20.sp)
+            Spacer(Modifier.height(20.dp))
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = 1.5f
+                    scaleY = 1.5f
+                },
+                contentAlignment = Alignment.Center
+            ) {
+                QuestionCard(available = true, isPulsing = true)
+            }
+            Spacer(Modifier.height(28.dp))
+            Text(
+                text = "The game is paused. Ask each other anything out loud, then resume.",
+                color = MindPalette.MistSilver,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+                lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(18.dp))
+            GlassActionButton(
+                text = "RESUME PLAY",
+                onClick = onResume,
+                accentColor = MindPalette.SolarGold,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
 /** A caption printed twice: rotated 180° for the far seat, upright for the near seat. */
 @Composable
 internal fun MirroredCaption(
@@ -352,12 +421,24 @@ internal fun LevelCompletePanel(
                     },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (reward == LevelReward.LIFE) LifeRabbitCard(isAlive = true) else ShurikenCard(available = true, isPulsing = true)
+                    when (reward) {
+                        LevelReward.LIFE -> LifeRabbitCard(isAlive = true)
+                        LevelReward.QUESTION -> QuestionCard(available = true, isPulsing = true)
+                        else -> ShurikenCard(available = true, isPulsing = true)
+                    }
                 }
                 Spacer(Modifier.height(26.dp))
                 Text(
-                    text = if (reward == LevelReward.LIFE) "+1 LIFE EARNED" else "+1 THROWING STAR EARNED",
-                    color = if (reward == LevelReward.LIFE) MindPalette.NeonRose else MindPalette.AstralCyan,
+                    text = when (reward) {
+                        LevelReward.LIFE -> "+1 LIFE EARNED"
+                        LevelReward.QUESTION -> "+1 QUESTION CARD EARNED"
+                        else -> "+1 THROWING STAR EARNED"
+                    },
+                    color = when (reward) {
+                        LevelReward.LIFE -> MindPalette.NeonRose
+                        LevelReward.QUESTION -> MindPalette.SolarGold
+                        else -> MindPalette.AstralCyan
+                    },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Black,
                     letterSpacing = 2.sp
@@ -497,6 +578,10 @@ internal fun VictoryPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TagBadge("${view.lives} LIVES LEFT", MindPalette.NeonRose)
                 TagBadge("${view.shurikens} STARS LEFT", MindPalette.AstralCyan)
+            }
+            if (view.questionsEnabled) {
+                Spacer(Modifier.height(6.dp))
+                TagBadge("${view.questions} QUESTIONS LEFT", MindPalette.SolarGold)
             }
             Spacer(Modifier.height(16.dp))
             if (!view.isBlindMode) {

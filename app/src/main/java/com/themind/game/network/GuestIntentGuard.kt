@@ -41,6 +41,7 @@ object GuestIntentGuard {
             is PlayerIntent.PlayLowestCard -> own(intent.playerId)
             is PlayerIntent.ProposeShuriken -> own(intent.playerId)
             is PlayerIntent.VoteShuriken -> own(intent.playerId)
+            is PlayerIntent.AskQuestion -> own(intent.playerId)
             is PlayerIntent.AcknowledgeOverlay -> own(intent.playerId)
             is PlayerIntent.UpdatePlayerName -> {
                 val clean = PlayerNames.sanitize(intent.name, fallback = "")

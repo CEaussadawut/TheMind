@@ -47,7 +47,7 @@ object MindEventFx {
             accent = when (event.reward) {
                 LevelReward.LIFE -> MindPalette.NeonRose
                 LevelReward.SHURIKEN -> MindPalette.AstralCyan
-                LevelReward.NONE -> MindPalette.SolarGold
+                LevelReward.QUESTION, LevelReward.NONE -> MindPalette.SolarGold
             },
             pulseShader = true
         )
@@ -67,6 +67,11 @@ object MindEventFx {
         }
         is GameEvent.ShurikenProposed -> EventFx(toast = "${event.byPlayerName} proposes a throwing star")
         is GameEvent.ShurikenCancelled -> EventFx(toast = "${event.byPlayerName} declined the throwing star")
+        is GameEvent.QuestionAsked -> EventFx(
+            accent = MindPalette.SolarGold,
+            pulseShader = true,
+            toast = "${event.byPlayerName} used a question card · talk freely"
+        )
         is GameEvent.PlayerJoined -> EventFx(toast = "${event.playerName} joined the table")
         is GameEvent.InfoToast -> EventFx(toast = event.message)
         is GameEvent.GameDefeated -> EventFx(accent = MindPalette.CrimsonFracture)

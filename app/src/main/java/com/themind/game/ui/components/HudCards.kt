@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +41,8 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -224,6 +227,103 @@ internal fun ShurikenCardView(
     )
 }
 
+/** Question card: cosmic card art with a golden "?" — spend it to pause play and let everyone talk. */
+@Composable
+internal fun QuestionCardView(
+    available: Boolean,
+    isPulsing: Boolean,
+    modifier: Modifier,
+    onClick: (() -> Unit)?
+) {
+    val art = rememberArt(R.drawable.art_number_card_bg)
+    val live = animateFloatAsState(if (available) 1f else 0f, tween(600), label = "question_live")
+    val pulse = animateFloatAsState(if (isPulsing && available) 1f else 0f, tween(420), label = "question_pulse")
+    val phase = rememberLoopPhase(1900, "question_phase")
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale = animateFloatAsState(if (pressed) 0.9f else 1f, MindMotion.Press, label = "question_press")
+    val clickable = available && onClick != null
+    val density = LocalDensity.current
+
+    BoxWithConstraints(
+        modifier = modifier
+            .size(width = 40.dp, height = 56.dp)
+            .graphicsLayer {
+                val p = pulse.value
+                val beat = if (p > 0.01f) 0.5f + 0.5f * sin(phase.value * TWO_PI) else 0f
+                val s = pressScale.value * (1f + 0.05f * p * beat)
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val l = live.value
+                if (l > 0.01f) {
+                    val p = pulse.value
+                    drawAura(
+                        color = MindPalette.SolarGold,
+                        intensity = l * (0.3f + 0.75f * p),
+                        phase = if (p > 0.01f) phase.value else 0.3f,
+                        cornerRadiusPx = 9.dp.toPx(),
+                        spreadPx = (12f + 8f * p).dp.toPx(),
+                        rings = p
+                    )
+                }
+            }
+            .clip(MindShapes.MiniCard)
+            .semantics {
+                contentDescription = if (available) "Question card available" else "Question card spent"
+            }
+            .then(
+                if (clickable) {
+                    Modifier.clickable(interaction, indication = null, role = Role.Button, onClick = { onClick?.invoke() })
+                } else {
+                    Modifier
+                }
+            )
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val radius = 9.dp.toPx()
+                val bw = max(1f, 1.5.dp.toPx())
+                val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.5.dp.toPx()), 0f)
+                onDrawBehind {
+                    val l = live.value
+                    drawArtCover(art, colorFilter = MindFilters.saturation(l, 0.30f + 0.70f * l), zoom = 1.1f)
+                    if (l < 1f) drawRect(MindPalette.VoidIndigo.copy(alpha = 0.5f * (1f - l)))
+                    drawRoundRect(
+                        color = MindPalette.SolarGold.copy(alpha = 0.55f + 0.45f * pulse.value),
+                        topLeft = Offset(bw / 2f, bw / 2f),
+                        size = Size(w - bw, h - bw),
+                        cornerRadius = CornerRadius(radius),
+                        alpha = l,
+                        style = Stroke(bw)
+                    )
+                    if (l < 0.99f) {
+                        drawRoundRect(
+                            color = MindPalette.MistMuted.copy(alpha = 0.7f),
+                            topLeft = Offset(bw / 2f, bw / 2f),
+                            size = Size(w - bw, h - bw),
+                            cornerRadius = CornerRadius(radius),
+                            alpha = 1f - l,
+                            style = Stroke(bw, pathEffect = dash)
+                        )
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "?",
+            fontFamily = MindFonts.Display,
+            fontWeight = FontWeight.Black,
+            // Sized from the card's width (and immune to font scaling) so small HUD cards stay legible.
+            fontSize = with(density) { (maxWidth * 0.62f).toSp() },
+            color = lerp(MindPalette.MistMuted, MindPalette.SolarGold, live.value),
+            style = TextStyle(shadow = Shadow(MindPalette.SolarGold.copy(alpha = 0.8f * live.value), Offset.Zero, 14f))
+        )
+    }
+}
+
 /** The physical Level Card, reimagined as a dark cosmic-glass HUD badge with a reward medallion. */
 @Composable
 internal fun LevelBadgeView(
@@ -240,6 +340,7 @@ internal fun LevelBadgeView(
     val rewardText = when (reward) {
         LevelReward.LIFE -> ", completing it earns a life"
         LevelReward.SHURIKEN -> ", completing it earns a throwing star"
+        LevelReward.QUESTION -> ", completing it earns a question card"
         LevelReward.NONE -> ""
     }
 
@@ -315,8 +416,20 @@ internal fun LevelBadgeView(
 @Composable
 private fun RewardMedallion(reward: LevelReward, modifier: Modifier) {
     val isLife = reward == LevelReward.LIFE
-    val art = rememberArt(if (isLife) R.drawable.art_life_rabbit else R.drawable.art_shuriken_card)
-    val ring = if (isLife) MindPalette.NeonRose else MindPalette.AstralCyan
+    val isQuestion = reward == LevelReward.QUESTION
+    val art = rememberArt(
+        when (reward) {
+            LevelReward.LIFE -> R.drawable.art_life_rabbit
+            LevelReward.QUESTION -> R.drawable.art_number_card_bg
+            else -> R.drawable.art_shuriken_card
+        }
+    )
+    val ring = when (reward) {
+        LevelReward.LIFE -> MindPalette.NeonRose
+        LevelReward.QUESTION -> MindPalette.SolarGold
+        else -> MindPalette.AstralCyan
+    }
+    val density = LocalDensity.current
     val phase = rememberLoopPhase(2600, "medallion_phase")
     Box(
         modifier = modifier
@@ -341,8 +454,19 @@ private fun RewardMedallion(reward: LevelReward, modifier: Modifier) {
                         radius = size.minDimension / 2f
                     )
                 }
-            }
-    )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (isQuestion) {
+            Text(
+                text = "?",
+                fontFamily = MindFonts.Display,
+                fontWeight = FontWeight.Black,
+                fontSize = with(density) { 15.dp.toSp() },
+                color = MindPalette.SolarGold
+            )
+        }
+    }
 }
 
 @Composable

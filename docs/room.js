@@ -28,6 +28,7 @@
     play_lowest_card: 'playerId',
     propose_shuriken: 'playerId',
     ask_question: 'playerId',
+    question_message: 'playerId',
     vote_shuriken: 'playerId',
     acknowledge_overlay: 'playerId',
     update_player_name: 'playerId',

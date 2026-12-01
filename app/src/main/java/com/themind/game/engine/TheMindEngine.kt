@@ -85,6 +85,7 @@ class TheMindEngine(
     private var level = 1
     private var lives = GameRules.startingLivesFor(GameRules.MIN_PLAYERS)
     private var shurikens = GameRules.STARTING_SHURIKENS
+    private var questions = GameRules.STARTING_QUESTIONS
     private var lobbyBlindMode = false
     private var isBlindMode = false
     private var concentrationMs = 0L
@@ -96,6 +97,7 @@ class TheMindEngine(
     private var lastShuriken: ShurikenSummary? = null
     private var blindReveal: BlindRevealState? = null
     private var shurikenProposerId: String? = null
+    private var questionAskerId: String? = null
 
     private val seats = mutableListOf<Seat>()
     private val hands = HashMap<String, MutableList<Int>>()
@@ -137,6 +139,7 @@ class TheMindEngine(
                 is PlayerIntent.PlayLowestCard -> playLowestCard(intent.playerId)
                 is PlayerIntent.ProposeShuriken -> proposeShuriken(intent.playerId)
                 is PlayerIntent.VoteShuriken -> voteShuriken(intent.playerId, intent.agree)
+                is PlayerIntent.AskQuestion -> askQuestion(intent.playerId)
                 is PlayerIntent.AcknowledgeOverlay -> acknowledge(intent.playerId)
                 is PlayerIntent.ContinueIntoBlindMode -> continueIntoBlindMode(intent.requesterId)
                 is PlayerIntent.RestartGame -> restart(intent.requesterId)
@@ -169,6 +172,9 @@ class TheMindEngine(
             maxLives = GameRules.MAX_LIVES,
             shurikens = shurikens,
             maxShurikens = GameRules.MAX_SHURIKENS,
+            questions = questions,
+            maxQuestions = GameRules.MAX_QUESTIONS,
+            questionsEnabled = questionsEnabled(),
             isBlindMode = isBlindMode,
             myHand = hands[playerId]?.toList().orEmpty(),
             centerPile = centerPile.mapIndexed { index, record ->
@@ -178,7 +184,7 @@ class TheMindEngine(
             concentrationProgress = (concentrationMs.toFloat() / GameRules.CONCENTRATION_HOLD_MS).coerceIn(0f, 1f),
             pendingReward = when (phase) {
                 GamePhase.LEVEL_COMPLETE, GamePhase.VICTORY -> lastAwardedReward
-                else -> GameRules.rewardForLevel(level)
+                else -> GameRules.rewardForLevel(level, questionsEnabled())
             },
             lastMistake = lastMistake,
             lastShuriken = lastShuriken,
@@ -193,6 +199,7 @@ class TheMindEngine(
                 )
             },
             shurikenProposedByName = shurikenProposerId?.let { seat(it)?.name },
+            questionAskedByName = questionAskerId?.let { seat(it)?.name },
             elapsedLevelMs = elapsedLevelMs,
             silenceDurationMs = silenceDurationMs,
             totalCardsInLevel = totalCardsInLevel,
@@ -296,6 +303,7 @@ class TheMindEngine(
         level = 1
         lives = GameRules.startingLivesFor(seats.size)
         shurikens = GameRules.STARTING_SHURIKENS
+        questions = GameRules.STARTING_QUESTIONS
         isBlindMode = lobbyBlindMode
         dealLevel()
     }
@@ -329,6 +337,7 @@ class TheMindEngine(
         level = 1
         lives = GameRules.startingLivesFor(seats.size)
         shurikens = GameRules.STARTING_SHURIKENS
+        questions = GameRules.STARTING_QUESTIONS
     }
 
     private fun updateConnection(seat: Seat, connected: Boolean) {
@@ -368,6 +377,7 @@ class TheMindEngine(
         lastShuriken = null
         blindReveal = null
         shurikenProposerId = null
+        questionAskerId = null
         lastAwardedReward = LevelReward.NONE
         concentrationMs = 0L
         elapsedLevelMs = 0L
@@ -494,6 +504,14 @@ class TheMindEngine(
                     setPhase(GamePhase.PLAYING)
                 }
             }
+            GamePhase.QUESTION -> {
+                // The table has talked it through: silence again, everyone recounts from the top card.
+                questionAskerId = null
+                silenceDurationMs = 0L
+                ai.recalibrate()
+                setPhase(GamePhase.PLAYING)
+                dirty = true
+            }
             GamePhase.LEVEL_COMPLETE -> {
                 level++
                 dealLevel()
@@ -518,6 +536,25 @@ class TheMindEngine(
             if (action is AiMindCoordinator.Action.PlayLowest) seat(action.playerId)?.let { playCard(it) }
         }
         syncAiTension()
+    }
+
+    // ================================================================ Question card
+
+    /** Question cards need someone to answer, so they only exist with two or more humans seated. */
+    private fun questionsEnabled(): Boolean = seats.count { !it.isAi } >= GameRules.MIN_HUMANS_FOR_QUESTIONS
+
+    /**
+     * Spending a Question card breaks the silence once: play pauses for everyone (no cards, no AI
+     * moves) while the players ask each other anything. Any human resumes with AcknowledgeOverlay.
+     */
+    private fun askQuestion(playerId: String) {
+        if (phase != GamePhase.PLAYING || questions <= 0 || !questionsEnabled() || allHandsEmpty()) return
+        val asker = humanSeat(playerId) ?: return
+        questions--
+        questionAskerId = asker.id
+        setPhase(GamePhase.QUESTION)
+        emit(GameEvent.QuestionAsked(asker.name, questions))
+        dirty = true
     }
 
     // ================================================================ Throwing Star
@@ -639,13 +676,17 @@ class TheMindEngine(
     // ================================================================ Level outcome
 
     private fun completeLevel() {
-        val nominal = GameRules.rewardForLevel(level)
+        val nominal = GameRules.rewardForLevel(level, questionsEnabled())
         val applied = applyReward(nominal)
         lastAwardedReward = applied
         ai.recalibrate()
         emit(GameEvent.LevelCleared(level, applied))
         if (applied != nominal) {
-            val what = if (nominal == LevelReward.LIFE) "lives" else "throwing stars"
+            val what = when (nominal) {
+                LevelReward.LIFE -> "lives"
+                LevelReward.SHURIKEN -> "throwing stars"
+                else -> "question cards"
+            }
             emit(GameEvent.InfoToast("Already at max $what — level $level bonus forfeited"))
         }
         if (level >= GameRules.maxLevelFor(seats.size)) {
@@ -657,7 +698,7 @@ class TheMindEngine(
         dirty = true
     }
 
-    /** Applies [reward] within the 5-life / 3-star caps and returns what was actually gained. */
+    /** Applies [reward] within the 5-life / 3-star / 3-question caps and returns what was actually gained. */
     private fun applyReward(reward: LevelReward): LevelReward = when (reward) {
         LevelReward.LIFE -> if (lives < GameRules.MAX_LIVES) {
             lives++
@@ -668,6 +709,12 @@ class TheMindEngine(
         LevelReward.SHURIKEN -> if (shurikens < GameRules.MAX_SHURIKENS) {
             shurikens++
             LevelReward.SHURIKEN
+        } else {
+            LevelReward.NONE
+        }
+        LevelReward.QUESTION -> if (questions < GameRules.MAX_QUESTIONS) {
+            questions++
+            LevelReward.QUESTION
         } else {
             LevelReward.NONE
         }
@@ -690,6 +737,7 @@ class TheMindEngine(
             GamePhase.SHURIKEN_VOTE -> stepShurikenVote(step)
             GamePhase.BLIND_REVEAL -> stepBlindReveal(step)
             GamePhase.LOBBY -> Unit
+            GamePhase.QUESTION,
             GamePhase.MISTAKE_REVEAL,
             GamePhase.LEVEL_COMPLETE,
             GamePhase.VICTORY,

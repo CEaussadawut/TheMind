@@ -26,9 +26,14 @@ object GameRules {
     const val MIN_PLAYERS: Int = 2
     const val MAX_PLAYERS: Int = 4
     const val STARTING_SHURIKENS: Int = 1
+    const val STARTING_QUESTIONS: Int = 1
     const val MAX_LIVES: Int = 5
     const val MAX_SHURIKENS: Int = 3
+    const val MAX_QUESTIONS: Int = 3
     const val CONCENTRATION_HOLD_MS: Long = 1400L
+
+    /** Question cards need someone to answer, so they only exist with at least this many humans. */
+    const val MIN_HUMANS_FOR_QUESTIONS: Int = 2
 
     fun maxLevelFor(playerCount: Int): Int = when (playerCount.coerceIn(MIN_PLAYERS, MAX_PLAYERS)) {
         2 -> 12
@@ -43,6 +48,10 @@ object GameRules {
         3, 6, 9 -> LevelReward.LIFE
         else -> LevelReward.NONE
     }
+
+    /** With question cards in play, every level without a star or a life earns one. */
+    fun rewardForLevel(level: Int, questionCards: Boolean): LevelReward =
+        rewardForLevel(level).let { if (it == LevelReward.NONE && questionCards) LevelReward.QUESTION else it }
 }
 
 @Serializable
@@ -51,6 +60,8 @@ enum class GamePhase {
     CONCENTRATING,
     PLAYING,
     SHURIKEN_VOTE,
+    /** A Question card is in use: play is paused while the players talk. */
+    QUESTION,
     MISTAKE_REVEAL,
     LEVEL_COMPLETE,
     BLIND_REVEAL,
@@ -62,7 +73,8 @@ enum class GamePhase {
 enum class LevelReward {
     NONE,
     LIFE,
-    SHURIKEN
+    SHURIKEN,
+    QUESTION
 }
 
 @Serializable
@@ -163,6 +175,9 @@ data class PlayerGameView(
     val maxLives: Int = GameRules.MAX_LIVES,
     val shurikens: Int = GameRules.STARTING_SHURIKENS,
     val maxShurikens: Int = GameRules.MAX_SHURIKENS,
+    val questions: Int = 0,
+    val maxQuestions: Int = GameRules.MAX_QUESTIONS,
+    val questionsEnabled: Boolean = false,
     val isBlindMode: Boolean = false,
     val myHand: List<Int> = emptyList(),
     val centerPile: List<PlayedCardRecord> = emptyList(),
@@ -173,6 +188,7 @@ data class PlayerGameView(
     val lastShuriken: ShurikenSummary? = null,
     val blindReveal: BlindRevealSummary? = null,
     val shurikenProposedByName: String? = null,
+    val questionAskedByName: String? = null,
     val elapsedLevelMs: Long = 0L,
     val silenceDurationMs: Long = 0L,
     val totalCardsInLevel: Int = 0,
@@ -190,11 +206,14 @@ data class PlayerGameView(
     val canProposeShuriken: Boolean
         get() = phase == GamePhase.PLAYING && shurikens > 0 && cardsRemainingInLevel > 0
 
+    val canAskQuestion: Boolean
+        get() = phase == GamePhase.PLAYING && questionsEnabled && questions > 0 && cardsRemainingInLevel > 0
+
     val localPlayer: PlayerPublicInfo?
         get() = players.firstOrNull { it.id == localPlayerId }
 
     val nextLevelReward: LevelReward
-        get() = GameRules.rewardForLevel(level)
+        get() = GameRules.rewardForLevel(level, questionsEnabled)
 }
 
 @Serializable
@@ -243,6 +262,11 @@ sealed class PlayerIntent {
     @Serializable
     @SerialName("vote_shuriken")
     data class VoteShuriken(val playerId: String, val agree: Boolean) : PlayerIntent()
+
+    /** Spend a Question card: play pauses so the players may ask each other anything. */
+    @Serializable
+    @SerialName("ask_question")
+    data class AskQuestion(val playerId: String) : PlayerIntent()
 
     @Serializable
     @SerialName("acknowledge_overlay")
@@ -295,6 +319,10 @@ sealed class GameEvent {
     @Serializable
     @SerialName("shuriken_cancelled")
     data class ShurikenCancelled(val byPlayerName: String) : GameEvent()
+
+    @Serializable
+    @SerialName("question_asked")
+    data class QuestionAsked(val byPlayerName: String, val questionsRemaining: Int) : GameEvent()
 
     @Serializable
     @SerialName("level_cleared")

@@ -132,6 +132,20 @@ fun ShurikenCard(
     ShurikenCardView(available = available, isPulsing = isPulsing, modifier = modifier, onClick = onClick)
 }
 
+/**
+ * Question card (40×56 dp by default): spending one pauses play so the players may ask each other
+ * anything. Tappable only while [available] and [onClick] is set.
+ */
+@Composable
+fun QuestionCard(
+    available: Boolean,
+    isPulsing: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    QuestionCardView(available = available, isPulsing = isPulsing, modifier = modifier, onClick = onClick)
+}
+
 /** HUD level card with progress bar, golden eclipse trim in Blind Mode, and a reward medallion. */
 @Composable
 fun LevelBadgeCard(

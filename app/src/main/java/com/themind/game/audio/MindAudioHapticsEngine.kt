@@ -95,6 +95,10 @@ class MindAudioHapticsEngine(
                 play("shuriken-executed") { synth.shurikenExecuted() }
                 haptics.shurikenSlash()
             }
+            is GameEvent.QuestionAsked -> {
+                play("question") { synth.shurikenProposed() }
+                haptics.shurikenProposed()
+            }
             is GameEvent.ShurikenCancelled -> {
                 play("shuriken-cancelled") { synth.shurikenCancelled() }
                 haptics.shurikenCancelled()

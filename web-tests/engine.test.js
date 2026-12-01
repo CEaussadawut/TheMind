@@ -121,63 +121,79 @@ test('two player campaign grants exact rewards and caps stars and questions at t
   assert.ok(h.eventsOf('info_toast').some((e) => e.message.includes('level 8')));
 });
 
-test('question card rewards land on every level without a star or a life', () => {
-  const rewards = Array.from({ length: 12 }, (_, i) => M.Rules.rewardForLevel(i + 1));
-  assert.deepEqual(rewards, [
+test('question cards fill every level without a star or life, only at tables with two humans', () => {
+  const schedule = (enabled) => Array.from({ length: 12 }, (_, i) => M.Rules.rewardFor(i + 1, enabled));
+  assert.deepEqual(schedule(true), [
     'QUESTION', 'SHURIKEN', 'LIFE', 'QUESTION', 'SHURIKEN', 'LIFE',
     'QUESTION', 'SHURIKEN', 'LIFE', 'QUESTION', 'QUESTION', 'QUESTION'
   ]);
+  assert.deepEqual(schedule(false).filter((r) => r === 'QUESTION'), []);
+
+  const solo = harness({ humans: 1, ai: ['ZEN', 'ORACLE'] });
+  assert.equal(solo.view().questionsEnabled, false, 'AI Minds cannot answer questions');
+  solo.clearLevel();
+  assert.deepEqual(solo.eventsOf('level_cleared'), [{ type: 'level_cleared', completedLevel: 1, reward: 'NONE' }]);
+  solo.ack();
+  solo.concentrate();
+  solo.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
+  assert.equal(solo.phase(), 'PLAYING');
+
+  const duo = harness({ humans: 2 });
+  assert.equal(duo.view().questionsEnabled, true);
+  assert.equal(duo.view().pendingReward, 'QUESTION');
 });
 
-test('asking names the holder of the lowest card, never its value, and discards nothing', () => {
-  const h = harness({ humans: 3 });
+test('asking pauses the whole table until anyone resumes', () => {
+  const h = harness({ humans: 2, ai: ['IMPULSIVE'] });
   h.concentrate();
-  h.rig({ p1: [40, 80], p2: [20, 90], p3: [60] });
-  h.tick(700);
-  h.engine.dispatch({ type: 'ask_question', playerId: 'p3' });
-  const v = h.view();
+  h.rig({ p1: [40, 80], p2: [60], ai1: [5] });
+  h.tick(300);
+  h.engine.dispatch({ type: 'ask_question', playerId: 'p2' });
+  let v = h.view();
+  assert.equal(v.phase, 'QUESTION');
   assert.equal(v.questions, 0);
-  assert.deepEqual(v.questionAnswer, { askedByName: 'Cyd', playerId: 'p2', playerName: 'Bea', remainingMs: M.QUESTION_GLOW_MS });
-  assert.deepEqual(h.eventsOf('question_answered'), [
-    { type: 'question_answered', byPlayerName: 'Cyd', playerId: 'p2', playerName: 'Bea', questionsRemaining: 0 }
-  ]);
-  assert.deepEqual(h.hand('p2'), [20, 90], 'nothing is discarded');
-  assert.equal(v.silenceDurationMs, 700, 'asking is not a card play');
-  const strip = (x) => ({ ...x, localPlayerId: '', myHand: [] });
-  assert.deepEqual(strip(h.view('p1')), strip(h.view('p2')), 'everyone sees the same answer');
+  assert.equal(v.questionAskedByName, 'Bea');
+  assert.deepEqual(h.eventsOf('question_asked'), [{ type: 'question_asked', byPlayerName: 'Bea', questionsRemaining: 0 }]);
 
-  h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
-  assert.equal(h.eventsOf('question_answered').length, 1, 'no cards left to ask with');
+  h.tick(30000);
+  h.play('p1');
+  v = h.view();
+  assert.equal(v.centerPile.length, 0, 'no cards (and no AI moves) while the table talks');
+  assert.equal(v.silenceDurationMs, 300, 'the clock is frozen');
+
+  h.engine.dispatch({ type: 'question_message', playerId: 'p1', text: '  anyone   under 10?  ' });
+  h.engine.dispatch({ type: 'question_message', playerId: 'ai1', text: 'beep' });
+  h.engine.dispatch({ type: 'question_message', playerId: 'p2', text: 'x'.repeat(500) });
+  v = h.view();
+  assert.deepEqual(v.questionMessages.map((m) => m.byName), ['Ada', 'Bea']);
+  assert.equal(v.questionMessages[0].text, 'anyone under 10?');
+  assert.equal(v.questionMessages[1].text.length, M.MAX_QUESTION_MESSAGE_LENGTH);
+
+  h.ack('ai1');
+  assert.equal(h.phase(), 'QUESTION', 'AI seats cannot resume');
+  h.ack('p1');
+  v = h.view();
+  assert.equal(v.phase, 'PLAYING');
+  assert.equal(v.questionAskedByName, null);
+  assert.deepEqual(v.questionMessages, []);
+  assert.equal(v.silenceDurationMs, 0, 'everyone recounts after talking');
+  assert.equal(h.view().cardsRemainingInLevel, 4, 'nothing discarded');
 });
 
-test('questions need the playing phase, a human asker and cards in play', () => {
-  const h = harness({ humans: 1, ai: ['ZEN'] });
+test('question cards need cards, a human asker and the playing phase', () => {
+  const h = harness({ humans: 2, ai: ['ZEN'] });
   h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
   assert.equal(h.view().questions, 1, 'not during concentration');
   h.concentrate();
   h.engine.dispatch({ type: 'ask_question', playerId: 'ai1' });
   assert.equal(h.view().questions, 1, 'AI minds never ask');
+  h.engine.dispatch({ type: 'question_message', playerId: 'p1', text: 'too early' });
+  assert.deepEqual(h.view().questionMessages, [], 'messages only during question time');
   h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
-  assert.equal(h.view().questions, 0);
-});
-
-test('the answer fades after five seconds or as soon as a card lands', () => {
-  const h = harness();
-  h.concentrate();
-  h.rig({ p1: [10, 50], p2: [30, 70] });
+  assert.equal(h.phase(), 'QUESTION');
+  h.ack();
   h.engine.dispatch({ type: 'ask_question', playerId: 'p2' });
-  h.tick(M.QUESTION_GLOW_MS - 10);
-  assert.equal(h.view().questionAnswer.playerId, 'p1');
-  h.tick(10);
-  assert.equal(h.view().questionAnswer, null);
-
-  const k = harness();
-  k.clearLevel(); k.ack();
-  k.concentrate();
-  k.rig({ p1: [10, 50], p2: [30, 70] });
-  k.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
-  k.play('p1');
-  assert.equal(k.view().questionAnswer, null);
+  assert.equal(h.phase(), 'PLAYING', 'none left');
 });
 
 test('continue into blind mode keeps question cards; a new run resets them', () => {
@@ -188,31 +204,6 @@ test('continue into blind mode keeps question cards; a new run resets them', () 
   assert.equal(h.view().questions, 3);
   h.engine.dispatch({ type: 'restart_game', requesterId: 'p1' });
   assert.equal(h.view().questions, 1);
-});
-
-test('an AI named by the answer plays promptly', () => {
-  const h = harness({ humans: 1, ai: ['ZEN'] });
-  h.concentrate();
-  h.rig({ p1: [70], ai1: [30] });
-  h.tick(200);
-  h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
-  const elapsed = h.tickUntil(5000, () => h.view().centerPile.length > 0);
-  assert.equal(h.view().centerPile[0].playedByPlayerId, 'ai1');
-  assert.ok(elapsed <= 900, `played ${elapsed}ms after the answer`);
-  assert.ok(M.baseWaitMs(30) > 3000, 'it would otherwise have waited far longer');
-});
-
-test('other AI minds hold back until the named player plays', () => {
-  const h = harness({ humans: 1, ai: ['IMPULSIVE'] });
-  h.concentrate();
-  h.rig({ p1: [10], ai1: [12] });
-  h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
-  h.tick(20000);
-  assert.equal(h.view().centerPile.length, 0, 'the AI knows it is not next');
-  h.play('p1');
-  const elapsed = h.tickUntil(5000, () => h.view().centerPile.length === 2);
-  assert.ok(elapsed < 1500);
-  assert.equal(h.phase(), 'LEVEL_COMPLETE');
 });
 
 test('four player campaign caps lives at five', () => {

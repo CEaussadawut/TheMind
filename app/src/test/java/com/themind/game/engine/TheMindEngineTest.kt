@@ -115,7 +115,7 @@ class TheMindEngineTest {
             assertEquals(GamePhase.VICTORY, h.phase)
             assertEquals(
                 listOf(
-                    LevelReward.NONE, LevelReward.SHURIKEN, LevelReward.LIFE, LevelReward.NONE,
+                    LevelReward.QUESTION, LevelReward.SHURIKEN, LevelReward.LIFE, LevelReward.QUESTION,
                     LevelReward.SHURIKEN, LevelReward.LIFE, LevelReward.NONE, LevelReward.NONE,
                     LevelReward.LIFE, LevelReward.NONE, LevelReward.NONE, LevelReward.NONE
                 ),
@@ -149,7 +149,7 @@ class TheMindEngineTest {
     fun `level complete view reports the reward just earned`() {
         EngineHarness(humans = 3).use { h ->
             h.clearLevelPerfectly()
-            assertEquals(LevelReward.NONE, h.view().pendingReward)
+            assertEquals(LevelReward.QUESTION, h.view().pendingReward)
             h.ack()
             assertEquals(LevelReward.SHURIKEN, h.view().pendingReward)
             h.clearLevelPerfectly()
@@ -455,7 +455,7 @@ class TheMindEngineTest {
             h.vote("p2", true)
             assertEquals(GamePhase.LEVEL_COMPLETE, h.phase)
             assertEquals(0, h.view().shurikens)
-            assertEquals(listOf(GameEvent.LevelCleared(1, LevelReward.NONE)), h.eventsOf<GameEvent.LevelCleared>())
+            assertEquals(listOf(GameEvent.LevelCleared(1, LevelReward.QUESTION)), h.eventsOf<GameEvent.LevelCleared>())
         }
     }
 

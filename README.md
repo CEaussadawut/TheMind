@@ -40,12 +40,17 @@ to each other, and its relay is used when a network blocks direct connections. K
 page open while you play, because closing it ends the room. A guest who drops out can reopen the
 link to take the same seat back.
 
+### Question cards (browser and Android)
+
+When two or more humans share the table, the team starts with one Question card and earns one
+on every level that gives no throwing star or life (max 3). Spending one breaks the silence once:
+the game pauses for everyone (no cards, no AI moves) so the players can ask each other anything,
+and anyone taps **Resume** to continue. Online rooms in the browser add a small chat box for
+players who are not on a call together. With only AI teammates there is nobody to ask, so the
+card does not appear.
+
 ### Browser-only extras
 
-- **Question cards.** The team starts with one and earns one on every level that gives no
-  throwing star or life (max 3). Anyone can spend one during play to ask *who's next?* The
-  player holding the lowest card glows for five seconds. The value stays secret, nothing is
-  discarded, and AI Minds use the answer too.
 - **The true order.** Before every level result, success or failure, the table shows every card
   of the level in ascending order: who held it, when it was played, and whether it was played out
   of order, lost to a mistake, thrown away by a star or never played.

@@ -111,7 +111,7 @@ test('guests act only as themselves and never with host powers', () => {
   assert.notEqual(t.engine.phase, 'LOBBY');
 });
 
-test('guests can spend a question card for the whole table', () => {
+test('guests can call question time, type questions and resume', () => {
   const t = setup();
   const a = t.join('Nova');
   t.engine.dispatch({ type: 'start_game', requesterId: 'p1' });
@@ -121,10 +121,13 @@ test('guests can spend a question card for the whole table', () => {
   t.intent(a, { type: 'ask_question', playerId: 'p1' });
   assert.equal(t.engine.questions, 1, 'cannot ask in the host name');
   t.intent(a, { type: 'ask_question' });
-  assert.equal(t.engine.questions, 0);
-  const answer = a.of('server_event').find((m) => m.event.type === 'question_answered');
-  assert.equal(answer.event.byPlayerName, 'Nova');
-  assert.equal(a.lastView().questionAnswer.askedByName, 'Nova');
+  assert.equal(t.engine.phase, 'QUESTION');
+  assert.ok(a.of('server_event').some((m) => m.event.type === 'question_asked' && m.event.byPlayerName === 'Nova'));
+  t.intent(a, { type: 'question_message', text: 'anything under 20?' });
+  t.intent(a, { type: 'question_message', playerId: 'p1', text: 'spoofed' });
+  assert.deepEqual(a.lastView().questionMessages, [{ byName: 'Nova', text: 'anything under 20?' }]);
+  t.intent(a, { type: 'acknowledge_overlay', playerId: 'web-1', phase: 'QUESTION', level: 1 });
+  assert.equal(t.engine.phase, 'PLAYING');
 });
 
 test('a late overlay tap never skips the next screen', () => {

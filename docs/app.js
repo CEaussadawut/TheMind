@@ -92,8 +92,11 @@
     seatKeys: { p1: '', p2: '' }
   };
   if (S.invite) S.mode = 'online';
-  // One rules source: the engine's reward schedule (with Question cards) drives the HUD tags.
-  Rules.rewardFor = MindEngine.Rules.rewardForLevel;
+  // One rules source: the engine's reward schedule drives the HUD tags (Question cards only
+  // exist at tables with two or more humans).
+  Rules.rewardFor = function (level) {
+    return MindEngine.Rules.rewardFor(level, !!(S.view && S.view.questionsEnabled));
+  };
 
   function sanitizeMinds(list) {
     var picked = (Array.isArray(list) ? list : ['ZEN', 'ORACLE']).filter(function (p, i, all) {
@@ -927,7 +930,8 @@
     var n = players.length;
     $('lobby-rules').textContent = n < 2
       ? 'Waiting for at least one more mind'
-      : n + ' Minds · Levels 1–' + Rules.maxLevelFor(n) + ' · ' + Rules.livesFor(n) + ' Lives · 1 Star · 1 Question';
+      : n + ' Minds · Levels 1–' + Rules.maxLevelFor(n) + ' · ' + Rules.livesFor(n) + ' Lives · 1 Throwing Star' +
+        (players.filter(function (p) { return !p.isAi; }).length >= 2 ? ' · 1 Question' : '');
     $('lobby-blind-toggle').checked = !!(v && v.isBlindMode);
     $('lobby-blind').hidden = !(v && v.isBlindMode);
     var ready = hosting && !!net.room && n >= 2;
@@ -1081,13 +1085,10 @@
         fx('defeat', 2000);
         buzz([120, 120, 160]);
         break;
-      case 'question_answered':
+      case 'question_asked':
         Sound.shurikenProposed();
         fx('question', 1300);
         buzz([15, 40, 15]);
-        toast(e.playerId === S.playerId && S.mode !== 'duo'
-          ? e.byPlayerName + ' asked: you hold the lowest card'
-          : e.byPlayerName + ' asked: ' + e.playerName + ' holds the lowest card');
         break;
       case 'info_toast':
         if (e.message) toast(e.message);
@@ -1267,7 +1268,8 @@
     });
     var n = S.mode === 'duo' ? 2 : 1 + S.minds.length;
     $('setup-rules').textContent = n + ' Minds · Levels 1–' + Rules.maxLevelFor(n) + ' · ' +
-      Rules.livesFor(n) + ' Lives · 1 Star · 1 Question' + (setupBlind.checked ? ' · Blind' : '');
+      Rules.livesFor(n) + ' Lives · 1 Throwing Star' + (S.mode === 'duo' ? ' · 1 Question' : '') +
+      (setupBlind.checked ? ' · Blind' : '');
   }
 
   // ------------------------------------------------------------------------------------------
@@ -1321,34 +1323,74 @@
     chip.classList.add('is-armed');
     Sound.tick();
     buzz(10);
-    toast('Tap the question again to ask: who\'s next?');
+    toast('Tap again to use a question card: the game pauses so you can talk');
     setTimeout(function () { chip.classList.remove('is-armed'); }, 2500);
   }
 
-  /** Highlights whoever the latest Question card named, for every view of the table. */
-  function renderAnswer(v) {
-    var answer = v.phase === 'PLAYING' ? v.questionAnswer : null;
-    var holder = answer ? answer.playerId : null;
-    if (S.mode === 'duo') {
-      SEATS.forEach(function (id) { $('seat-' + id).classList.toggle('is-next', holder === id); });
-    } else {
-      document.querySelectorAll('#teammates .mate').forEach(function (chip) {
-        var next = chip.dataset.key === holder;
-        chip.classList.toggle('is-next', next);
-        if (next) chip.querySelector('.mate-state').textContent = 'LOWEST CARD';
+  /** Question time: the game is paused so the players can ask each other anything. */
+  function buildQuestion(card, v) {
+    var me = (v.players || []).filter(function (p) { return p.id === S.playerId; })[0];
+    var asker = v.questionAskedByName || 'A mind';
+    var mine = S.mode !== 'duo' && me && me.name === v.questionAskedByName;
+    card.appendChild(el('p', 'ov-eyebrow', 'QUESTION CARD'));
+    card.appendChild(el('h2', 'ov-title is-gold', mine ? 'Ask your question' : asker + ' has a question'));
+    card.appendChild(questionArt());
+    var online = !!S.net;
+    card.appendChild(el('p', 'ov-text', online
+      ? 'The game is paused. Ask each other anything: type below, or just talk if you share a call.'
+      : 'The game is paused. Ask each other anything out loud, then resume.'));
+    if (online) {
+      var log = el('ul', 'q-log');
+      log.id = 'q-log';
+      log.hidden = true;
+      card.appendChild(log);
+      var form = el('form', 'q-form');
+      var input = el('input');
+      input.id = 'q-input';
+      input.type = 'text';
+      input.maxLength = MindEngine.MAX_QUESTION_MESSAGE_LENGTH;
+      input.placeholder = 'Type a question or an answer…';
+      input.autocomplete = 'off';
+      input.setAttribute('enterkeyhint', 'send');
+      input.setAttribute('aria-label', 'Question or answer');
+      var sendBtn = el('button', 'btn btn-violet', 'SEND');
+      sendBtn.type = 'submit';
+      form.appendChild(input);
+      form.appendChild(sendBtn);
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var text = input.value.replace(/\s+/g, ' ').trim();
+        if (text && send({ type: 'question_message', playerId: S.playerId, text: text })) input.value = '';
       });
-      var mine = holder === S.playerId;
-      hand.classList.toggle('is-next', mine);
-      var hint = $('hand-hint');
-      hint.classList.toggle('is-next', mine);
-      if (mine) hint.textContent = 'You hold the lowest card';
+      card.appendChild(form);
     }
-    if (answer) {
-      var caption = $('altar-caption');
-      caption.textContent = '';
-      var who = holder === S.playerId && S.mode !== 'duo' ? 'You hold' : answer.playerName + ' holds';
-      caption.appendChild(el('span', 'pill is-answer', answer.askedByName + ' asked · ' + who + ' the lowest card'));
-    }
+    var actions = el('div', 'ov-actions');
+    actions.appendChild(button('RESUME PLAY', 'btn-primary btn-glow', function (b) {
+      b.disabled = true;
+      send(Intent.ack());
+    }));
+    card.appendChild(actions);
+    renderQuestionChat(v);
+  }
+
+  /** Keeps the typed questions and answers current without rebuilding (and wiping) the input. */
+  function renderQuestionChat(v) {
+    var log = $('q-log');
+    if (!log) return;
+    var messages = v.phase === 'QUESTION' ? v.questionMessages || [] : [];
+    var last = messages[messages.length - 1];
+    var sig = messages.length + ':' + (last ? last.byName + '\u0000' + last.text : '');
+    if (log.dataset.sig === sig) return;
+    log.dataset.sig = sig;
+    log.textContent = '';
+    messages.forEach(function (m) {
+      var li = el('li');
+      li.appendChild(el('b', null, m.byName));
+      li.appendChild(document.createTextNode(' ' + m.text));
+      log.appendChild(li);
+    });
+    log.hidden = !messages.length;
+    log.scrollTop = log.scrollHeight;
   }
 
   /** A teammate's remaining hand as a small fan of face-down backs (values stay secret). */
@@ -1446,8 +1488,9 @@
     renderTokens($('lives'), 'life', v.lives, false);
     var canPropose = S.mode !== 'duo' && v.phase === 'PLAYING' && v.shurikens > 0 && v.cardsRemainingInLevel > 0;
     renderHelp($('stars'), 'star', v.shurikens, canPropose, onStarTap);
-    var canAsk = S.mode !== 'duo' && v.phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0;
+    var canAsk = S.mode !== 'duo' && v.questionsEnabled && v.phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0;
     renderHelp($('questions'), 'question', v.questions, canAsk, onQuestionTap);
+    $('questions').hidden = !v.questionsEnabled;
 
     // Silence tension
     var tension = v.phase === 'PLAYING' ? clamp((v.silenceDurationMs || 0) / 9000, 0, 1) : 0;
@@ -1469,8 +1512,8 @@
       renderHand(v);
     }
     renderAltar(v, players, prev);
-    renderAnswer(v);
     renderOverlay(v, players);
+    renderQuestionChat(v);
   }
 
   function renderTokens(container, kind, count, usable) {
@@ -1799,7 +1842,6 @@
     head.appendChild(el('span', 'seat-dot'));
     head.appendChild(el('span', 'seat-name'));
     head.appendChild(el('span', 'seat-count'));
-    head.appendChild(el('span', 'seat-next', 'LOWEST CARD'));
     head.appendChild(el('span', 'seat-keys', id === 'p1' ? 'A hold · S play · D star · Q ask' : 'L hold · K play · J star · P ask'));
     node.appendChild(head);
     node.appendChild(el('div', 'seat-hand'));
@@ -1901,7 +1943,7 @@
   /** Same two-tap safety as the star on touch; a keyboard press asks directly. */
   function seatAsk(id, direct) {
     var v = seatView(id);
-    if (!v || v.phase !== 'PLAYING' || v.questions <= 0 || v.cardsRemainingInLevel <= 0) return;
+    if (!v || !v.questionsEnabled || v.phase !== 'PLAYING' || v.questions <= 0 || v.cardsRemainingInLevel <= 0) return;
     Sound.unlock();
     if (direct || now() < S.seatAskArmedUntil[id]) {
       S.seatAskArmedUntil[id] = 0;
@@ -1909,7 +1951,7 @@
     } else {
       S.seatAskArmedUntil[id] = now() + 2500;
       Sound.tick();
-      toast('Tap the question again to ask: who\'s next?');
+      toast('Tap again to use a question card: the game pauses so you can talk');
       setTimeout(scheduleRender, 2550);
     }
     scheduleRender();
@@ -1977,7 +2019,7 @@
     star.appendChild(el('span', 'seat-star-count', '×' + v.shurikens));
 
     var ask = node.querySelector('.seat-ask');
-    var canAsk = phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0;
+    var canAsk = v.questionsEnabled && phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0;
     ask.disabled = !canAsk;
     ask.classList.toggle('is-armed', canAsk && now() < S.seatAskArmedUntil[id]);
     ask.textContent = '';
@@ -2014,6 +2056,9 @@
         // Two seats on one screen vote from their own panels instead of a shared modal.
         if (S.mode === 'duo') break;
         key = 'vote:' + (v.shurikenProposedByName || '') + ':' + JSON.stringify(players.map(function (p) { return [p.id, p.shurikenVote, p.name]; }));
+        break;
+      case 'QUESTION':
+        key = 'question:' + v.level + ':' + v.questions + ':' + (v.questionAskedByName || '');
         break;
       case 'MISTAKE_REVEAL':
         key = 'mistake:' + JSON.stringify(v.lastMistake || {});
@@ -2059,6 +2104,7 @@
 
     switch (v.phase) {
       case 'SHURIKEN_VOTE': buildVote(card, v, players, me); break;
+      case 'QUESTION': buildQuestion(card, v); break;
       case 'MISTAKE_REVEAL': buildMistake(card, v); break;
       case 'LEVEL_COMPLETE': buildLevel(card, v); break;
       case 'BLIND_REVEAL': buildBlind(card, v); break;
@@ -2423,7 +2469,7 @@
     }
 
     if ((ev.key === 'q' || ev.key === 'Q') && !ev.repeat) {
-      if (v.phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0) send(Intent.ask());
+      if (v.questionsEnabled && v.phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0) send(Intent.ask());
       return;
     }
 

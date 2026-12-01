@@ -86,6 +86,7 @@ private val TopSeatAccent = MindPalette.CosmicMagenta
 private val BottomSeatAccent = MindPalette.AstralCyan
 
 private val SharedOverlayPhases = setOf(
+    GamePhase.QUESTION,
     GamePhase.MISTAKE_REVEAL,
     GamePhase.LEVEL_COMPLETE,
     GamePhase.BLIND_REVEAL,
@@ -344,7 +345,8 @@ private fun SeatPanel(
             view = view,
             accent = accent,
             peeking = peeking,
-            onProposeShuriken = { vm.proposeShurikenFor(playerId) }
+            onProposeShuriken = { vm.proposeShurikenFor(playerId) },
+            onAskQuestion = { vm.askQuestionFor(playerId) }
         )
         Spacer(Modifier.height(6.dp))
         Box(
@@ -411,7 +413,8 @@ private fun SeatHeader(
     view: PlayerGameView,
     accent: Color,
     peeking: Boolean,
-    onProposeShuriken: () -> Unit
+    onProposeShuriken: () -> Unit,
+    onAskQuestion: () -> Unit
 ) {
     val me = view.localPlayer
     Row(
@@ -449,6 +452,15 @@ private fun SeatHeader(
         }
         Spacer(Modifier.weight(1f))
         if (view.phase == GamePhase.PLAYING) {
+            if (view.questionsEnabled) {
+                CompactGlassChip(
+                    text = "? ASK",
+                    onClick = onAskQuestion,
+                    enabled = view.canAskQuestion,
+                    accent = MindPalette.SolarGold
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             CompactGlassChip(
                 text = "★ STAR",
                 onClick = onProposeShuriken,
@@ -664,6 +676,7 @@ private fun SeatStatusColumn(
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         val headline = when (view.phase) {
             GamePhase.SHURIKEN_VOTE -> "★ STAR PROPOSED · VOTE"
+            GamePhase.QUESTION -> "? QUESTION TIME · TALK"
             GamePhase.CONCENTRATING -> "HOLD SYNC TOGETHER"
             else -> "LVL ${view.level}/${view.maxLevel}${if (view.isBlindMode) " · BLIND" else ""} · ${view.cardsRemainingInLevel} LEFT"
         }
@@ -671,7 +684,7 @@ private fun SeatStatusColumn(
             text = headline,
             color = when (view.phase) {
                 GamePhase.SHURIKEN_VOTE -> MindPalette.AstralCyan
-                GamePhase.CONCENTRATING -> MindPalette.SolarGold
+                GamePhase.QUESTION, GamePhase.CONCENTRATING -> MindPalette.SolarGold
                 else -> MindPalette.MistSilver
             },
             fontSize = 10.sp,
@@ -686,11 +699,21 @@ private fun SeatStatusColumn(
             cardModifier = Modifier.size(width = 18.dp, height = 26.dp),
             spacing = 2.dp
         )
-        ShurikenRow(
-            shurikens = view.shurikens,
-            cardModifier = Modifier.size(width = 20.dp, height = 28.dp),
-            spacing = 3.dp
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ShurikenRow(
+                shurikens = view.shurikens,
+                cardModifier = Modifier.size(width = 18.dp, height = 25.dp),
+                spacing = 3.dp
+            )
+            if (view.questionsEnabled) {
+                Spacer(Modifier.width(6.dp))
+                QuestionRow(
+                    questions = view.questions,
+                    cardModifier = Modifier.size(width = 18.dp, height = 25.dp),
+                    spacing = 3.dp
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             MuteIconButton(isMuted = isMuted, onToggle = vm::toggleMute, size = 30.dp)
             RulesIconButton(onClick = { vm.setRulesVisible(true) }, size = 30.dp)
@@ -878,6 +901,10 @@ private fun SharedPhaseOverlay(view: PlayerGameView, vm: GameViewModel) {
                 Spacer(Modifier.height(14.dp))
                 Box(modifier = Modifier.widthIn(max = 420.dp)) {
                     when (lastPhase) {
+                        GamePhase.QUESTION -> QuestionTimePanel(
+                            askedByName = view.questionAskedByName,
+                            onResume = vm::acknowledgeOverlay
+                        )
                         GamePhase.MISTAKE_REVEAL -> {
                             val summary = lastMistake
                             if (summary != null) {
@@ -919,6 +946,7 @@ private fun SharedPhaseOverlay(view: PlayerGameView, vm: GameViewModel) {
 }
 
 private fun topSeatCaption(phase: GamePhase, view: PlayerGameView): String = when (phase) {
+    GamePhase.QUESTION -> "${(view.questionAskedByName ?: "A MIND").uppercase()} HAS A QUESTION · TALK FREELY"
     GamePhase.MISTAKE_REVEAL -> view.lastMistake?.let { "${it.playedByName.uppercase()} PLAYED ${it.playedCard} TOO EARLY · −1 LIFE" }
         ?: "MIND OUT OF SYNC · −1 LIFE"
     GamePhase.LEVEL_COMPLETE -> "LEVEL ${view.level} COMPLETE"

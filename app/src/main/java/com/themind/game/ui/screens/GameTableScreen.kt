@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -64,7 +65,7 @@ private enum class AltarStage { LOBBY, CONCENTRATE, PLAY, LEVEL_COMPLETE, BLIND_
 private fun GamePhase.altarStage(): AltarStage = when (this) {
     GamePhase.LOBBY -> AltarStage.LOBBY
     GamePhase.CONCENTRATING -> AltarStage.CONCENTRATE
-    GamePhase.PLAYING, GamePhase.SHURIKEN_VOTE, GamePhase.MISTAKE_REVEAL -> AltarStage.PLAY
+    GamePhase.PLAYING, GamePhase.SHURIKEN_VOTE, GamePhase.QUESTION, GamePhase.MISTAKE_REVEAL -> AltarStage.PLAY
     GamePhase.LEVEL_COMPLETE -> AltarStage.LEVEL_COMPLETE
     GamePhase.BLIND_REVEAL -> AltarStage.BLIND_REVEAL
     GamePhase.VICTORY -> AltarStage.VICTORY
@@ -72,8 +73,8 @@ private fun GamePhase.altarStage(): AltarStage = when (this) {
 }
 
 internal fun GamePhase.showsHand(): Boolean =
-    this == GamePhase.CONCENTRATING || this == GamePhase.PLAYING ||
-        this == GamePhase.SHURIKEN_VOTE || this == GamePhase.MISTAKE_REVEAL
+    this == GamePhase.CONCENTRATING || this == GamePhase.PLAYING || this == GamePhase.SHURIKEN_VOTE ||
+        this == GamePhase.QUESTION || this == GamePhase.MISTAKE_REVEAL
 
 /**
  * The vertical LAN / Solo game table: HUD → teammate arc → phase altar → hand fan.
@@ -100,7 +101,8 @@ fun GameTableScreen(state: MindUiState, vm: GameViewModel, modifier: Modifier = 
                 onToggleMute = vm::toggleMute,
                 onShowRules = { vm.setRulesVisible(true) },
                 onExit = vm::requestExit,
-                onProposeShuriken = vm::proposeShuriken
+                onProposeShuriken = vm::proposeShuriken,
+                onAskQuestion = vm::askQuestion
             )
             Spacer(Modifier.height(8.dp))
             PlayerPresenceBar(players = view.players, localPlayerId = view.localPlayerId)
@@ -134,6 +136,7 @@ fun GameTableScreen(state: MindUiState, vm: GameViewModel, modifier: Modifier = 
         }
 
         ShurikenVoteLayer(view = view, onVote = vm::voteShuriken)
+        QuestionLayer(view = view, onResume = vm::acknowledgeOverlay)
         MistakeLayer(view = view, onContinue = vm::acknowledgeOverlay)
 
         MindParticlesOverlay(trigger = state.particleTrigger)
@@ -147,7 +150,8 @@ private fun TableHud(
     onToggleMute: () -> Unit,
     onShowRules: () -> Unit,
     onExit: () -> Unit,
-    onProposeShuriken: () -> Unit
+    onProposeShuriken: () -> Unit,
+    onAskQuestion: () -> Unit
 ) {
     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -158,6 +162,15 @@ private fun TableHud(
                 isBlindMode = view.isBlindMode
             )
             Spacer(Modifier.weight(1f))
+            if (view.questionsEnabled) {
+                QuestionRow(
+                    questions = view.questions,
+                    cardModifier = Modifier.size(width = 34.dp, height = 48.dp),
+                    isPulsing = view.canAskQuestion,
+                    onAsk = if (view.canAskQuestion) onAskQuestion else null
+                )
+                Spacer(Modifier.width(10.dp))
+            }
             MuteIconButton(isMuted = isMuted, onToggle = onToggleMute, size = 38.dp)
             Spacer(Modifier.width(8.dp))
             RulesIconButton(onClick = onShowRules, size = 38.dp)
@@ -361,6 +374,28 @@ private fun ShurikenVoteLayer(view: PlayerGameView, onVote: (Boolean) -> Unit) {
                 players = view.players,
                 localVote = view.localPlayer?.shurikenVote ?: VoteState.PENDING,
                 onVote = onVote
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuestionLayer(view: PlayerGameView, onResume: () -> Unit) {
+    var lastAsker by remember { mutableStateOf<String?>(null) }
+    view.questionAskedByName?.let { lastAsker = it }
+    AnimatedVisibility(
+        visible = view.phase == GamePhase.QUESTION,
+        enter = fadeIn(tween(240)),
+        exit = fadeOut(tween(220))
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            TableScrim(alpha = 0.6f)
+            QuestionTimePanel(
+                askedByName = lastAsker,
+                onResume = onResume,
+                modifier = Modifier
+                    .padding(24.dp)
+                    .widthIn(max = 420.dp)
             )
         }
     }

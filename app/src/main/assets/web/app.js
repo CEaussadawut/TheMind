@@ -47,7 +47,8 @@
     rewardFor: function (level) {
       if (level === 2 || level === 5 || level === 8) return 'SHURIKEN';
       if (level === 3 || level === 6 || level === 9) return 'LIFE';
-      return 'NONE';
+      // With two or more humans at the table, every other level earns a Question card.
+      return S.view && S.view.questionsEnabled ? 'QUESTION' : 'NONE';
     }
   };
 
@@ -81,6 +82,7 @@
     pileKey: '',
     overlayKey: '',
     starArmedUntil: 0,
+    questionArmedUntil: 0,
     lastHeartbeatAt: 0,
     toastKeys: {}
   };
@@ -350,6 +352,7 @@
     tension: function (t) { return { type: 'set_focus_tension', playerId: S.playerId, tension: t }; },
     play: function () { return { type: 'play_lowest_card', playerId: S.playerId }; },
     propose: function () { return { type: 'propose_shuriken', playerId: S.playerId }; },
+    ask: function () { return { type: 'ask_question', playerId: S.playerId }; },
     vote: function (agree) { return { type: 'vote_shuriken', playerId: S.playerId, agree: !!agree }; },
     ack: function () { return { type: 'acknowledge_overlay', playerId: S.playerId }; },
     rename: function (name) { return { type: 'update_player_name', playerId: S.playerId, name: name }; },
@@ -565,6 +568,11 @@
         fx('defeat', 2000);
         buzz([120, 120, 160]);
         break;
+      case 'question_asked':
+        Sound.shurikenProposed();
+        fx('reward', 1100);
+        buzz([15, 40, 15]);
+        break;
       case 'info_toast':
         if (e.message) toast(e.message);
         break;
@@ -727,7 +735,8 @@
     var n = players.length;
     $('lobby-rules').textContent = n < 2
       ? 'Waiting for at least 2 minds to begin'
-      : n + ' Minds · Levels 1–' + Rules.maxLevelFor(n) + ' · ' + Rules.livesFor(n) + ' Lives · 1 Throwing Star';
+      : n + ' Minds · Levels 1–' + Rules.maxLevelFor(n) + ' · ' + Rules.livesFor(n) + ' Lives · 1 Throwing Star' +
+        (players.filter(function (p) { return !p.isAi; }).length >= 2 ? ' · 1 Question' : '');
     $('lobby-blind').hidden = !v.isBlindMode;
     var me = players.filter(function (p) { return p.id === S.playerId; })[0];
     if (me) $('rename-input').placeholder = 'Rename “' + me.name + '”';
@@ -755,16 +764,23 @@
       rewardTag.hidden = false;
       rewardTag.dataset.reward = reward;
       rewardTag.textContent = '';
-      var img = el('img');
-      img.alt = '';
-      img.src = reward === 'LIFE' ? '/art/art_life_rabbit.jpg' : '/art/art_shuriken_card.jpg';
-      rewardTag.appendChild(img);
+      if (reward === 'QUESTION') {
+        rewardTag.appendChild(el('span', 'q-face q-mini', '?'));
+      } else {
+        var img = el('img');
+        img.alt = '';
+        img.src = reward === 'LIFE' ? '/art/art_life_rabbit.jpg' : '/art/art_shuriken_card.jpg';
+        rewardTag.appendChild(img);
+      }
       rewardTag.appendChild(document.createTextNode('+1'));
     }
     $('lvl-blind').hidden = !v.isBlindMode;
     renderTokens($('lives'), 'life', v.lives, false);
     var canPropose = v.phase === 'PLAYING' && v.shurikens > 0 && v.cardsRemainingInLevel > 0;
     renderTokens($('stars'), 'star', v.shurikens, canPropose);
+    var canAsk = v.questionsEnabled && v.phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0;
+    renderTokens($('questions'), 'question', v.questions, canAsk);
+    $('questions').hidden = !v.questionsEnabled;
 
     // Silence tension
     var tension = v.phase === 'PLAYING' ? clamp((v.silenceDurationMs || 0) / 9000, 0, 1) : 0;
@@ -791,21 +807,43 @@
     for (var i = tokens.length; i < count; i++) {
       var t = el('button', 'token ' + kind);
       t.type = 'button';
-      t.setAttribute('aria-label', kind === 'life' ? 'Life' : 'Throwing star');
+      t.setAttribute('aria-label', kind === 'life' ? 'Life' : kind === 'star' ? 'Throwing star' : 'Question card');
       if (kind === 'star') t.addEventListener('click', onStarTap);
+      else if (kind === 'question') t.addEventListener('click', onQuestionTap);
       else t.tabIndex = -1;
       container.appendChild(t);
     }
     for (var j = tokens.length - 1; j >= count; j--) tokens[j].remove();
     var empty = container.querySelector('.token-empty');
-    if (count === 0 && !empty) container.appendChild(el('span', 'token-empty', kind === 'life' ? 'no lives' : 'no stars'));
+    if (count === 0 && !empty) {
+      container.appendChild(el('span', 'token-empty', kind === 'life' ? 'no lives' : kind === 'star' ? 'no stars' : 'no questions'));
+    }
     if (count > 0 && empty) empty.remove();
-    if (kind === 'star') {
+    if (kind !== 'life') {
       container.querySelectorAll('.token').forEach(function (t) {
         t.classList.toggle('is-usable', usable);
         if (!usable) t.classList.remove('is-armed');
       });
     }
+  }
+
+  /** A Question card pauses the whole table, so it takes a second tap to confirm. */
+  function onQuestionTap(ev) {
+    var v = S.view;
+    if (!v || v.phase !== 'PLAYING' || !v.questionsEnabled || v.questions <= 0) return;
+    var t = ev.currentTarget;
+    if (now() < S.questionArmedUntil) {
+      S.questionArmedUntil = 0;
+      t.classList.remove('is-armed');
+      send(Intent.ask());
+      return;
+    }
+    S.questionArmedUntil = now() + 2500;
+    t.classList.add('is-armed');
+    Sound.tick();
+    buzz(10);
+    toast('Tap the question card again to pause the game and talk');
+    setTimeout(function () { t.classList.remove('is-armed'); }, 2500);
   }
 
   function onStarTap(ev) {
@@ -1103,6 +1141,9 @@
       case 'SHURIKEN_VOTE':
         key = 'vote:' + (v.shurikenProposedByName || '') + ':' + JSON.stringify(players.map(function (p) { return [p.id, p.shurikenVote, p.name]; }));
         break;
+      case 'QUESTION':
+        key = 'question:' + v.level + ':' + v.questions + ':' + (v.questionAskedByName || '');
+        break;
       case 'MISTAKE_REVEAL':
         key = 'mistake:' + JSON.stringify(v.lastMistake || {});
         break;
@@ -1138,6 +1179,7 @@
 
     switch (v.phase) {
       case 'SHURIKEN_VOTE': buildVote(card, v, players, me); break;
+      case 'QUESTION': buildQuestion(card, v); break;
       case 'MISTAKE_REVEAL': buildMistake(card, v); break;
       case 'LEVEL_COMPLETE': buildLevel(card, v); break;
       case 'BLIND_REVEAL': buildBlind(card, v); break;
@@ -1200,6 +1242,23 @@
     if (voted) card.appendChild(el('p', 'ov-note', 'Vote sent · waiting for the other minds'));
   }
 
+  function questionArt() {
+    var art = el('div', 'ov-art q-face q-art');
+    art.appendChild(el('span', null, '?'));
+    return art;
+  }
+
+  /** Question time: the host paused play so everyone can ask each other anything out loud. */
+  function buildQuestion(card, v) {
+    card.appendChild(el('p', 'ov-eyebrow', 'QUESTION CARD'));
+    card.appendChild(el('h2', 'ov-title is-gold', (v.questionAskedByName || 'A mind') + ' has a question'));
+    card.appendChild(questionArt());
+    card.appendChild(el('p', 'ov-text', 'The game is paused. Ask each other anything out loud, then resume.'));
+    var actions = el('div', 'ov-actions');
+    actions.appendChild(button('RESUME PLAY', 'btn-primary btn-glow', function (b) { b.disabled = true; send(Intent.ack()); }));
+    card.appendChild(actions);
+  }
+
   function buildMistake(card, v) {
     var m = v.lastMistake;
     card.appendChild(el('p', 'ov-eyebrow', 'MIND FRACTURE'));
@@ -1231,6 +1290,9 @@
     if (v.pendingReward === 'LIFE') {
       card.appendChild(artImg('/art/art_life_rabbit.jpg', 'is-life'));
       card.appendChild(el('p', 'ov-text', '+1 LIFE EARNED'));
+    } else if (v.pendingReward === 'QUESTION') {
+      card.appendChild(questionArt());
+      card.appendChild(el('p', 'ov-text', '+1 QUESTION CARD EARNED'));
     } else if (v.pendingReward === 'SHURIKEN') {
       card.appendChild(artImg('/art/art_shuriken_card.jpg'));
       card.appendChild(el('p', 'ov-text', '+1 THROWING STAR EARNED'));
@@ -1241,6 +1303,7 @@
     var stats = el('div', 'ov-stats');
     stats.appendChild(stat('Lives', v.lives));
     stats.appendChild(stat('Stars', v.shurikens));
+    if (v.questionsEnabled) stats.appendChild(stat('Questions', v.questions));
     card.appendChild(stats);
     var actions = el('div', 'ov-actions');
     actions.appendChild(button('NEXT LEVEL →', 'btn-primary btn-glow', function (b) { b.disabled = true; send(Intent.ack()); }));
@@ -1281,6 +1344,7 @@
     var stats = el('div', 'ov-stats');
     stats.appendChild(stat('Lives', v.lives));
     stats.appendChild(stat('Stars', v.shurikens));
+    if (v.questionsEnabled) stats.appendChild(stat('Questions', v.questions));
     card.appendChild(stats);
     var actions = el('div', 'ov-actions');
     if (!v.isBlindMode) actions.appendChild(button('ENTER BLIND MODE', 'btn-magenta', function () { send(Intent.blind()); }));

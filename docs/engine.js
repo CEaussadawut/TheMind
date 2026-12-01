@@ -1,8 +1,8 @@
 /* The Mind — browser port of the native rules engine and AI Minds.
  *
  * A faithful JavaScript mirror of TheMindEngine.kt and AiMindCoordinator.kt
- * (app/src/main/java/com/themind/game/engine), plus one browser-only help item: the
- * Question card ("who's next?"). It accepts the same intent JSON and
+ * (app/src/main/java/com/themind/game/engine), plus a browser-only level recap and typed
+ * questions for online rooms. It accepts the same intent JSON and
  * produces the same PlayerGameView / GameEvent JSON as the LAN wire protocol, so the
  * table UI renders it exactly as it renders a host phone.
  *
@@ -32,11 +32,16 @@
       return n === 2 ? 12 : n === 3 ? 10 : 8;
     },
     startingLivesFor: function (playerCount) { return clamp(playerCount, 2, 4); },
-    /** Browser edition: every level without a star or life grants a Question card. */
+    MIN_HUMANS_FOR_QUESTIONS: 2,
     rewardForLevel: function (level) {
       if (level === 2 || level === 5 || level === 8) return 'SHURIKEN';
       if (level === 3 || level === 6 || level === 9) return 'LIFE';
-      return 'QUESTION';
+      return 'NONE';
+    },
+    /** With two or more humans at the table, every level without a star or life earns a Question card. */
+    rewardFor: function (level, questionCards) {
+      var reward = Rules.rewardForLevel(level);
+      return reward === 'NONE' && questionCards ? 'QUESTION' : reward;
     }
   };
 
@@ -138,8 +143,6 @@
     this.lastFloor = 0;
     this.blindFloor = 0;
     this.voteCountdownMs = IDLE;
-    this.hint = null;
-    this.hintDueAtMs = 0;
   };
 
   /**
@@ -235,26 +238,7 @@
   };
 
   AiCoordinator.prototype.recalibrate = function () {
-    this.minds.forEach(function (m) {
-      m.plan = null;
-      m.hint = null;
-    });
-  };
-
-  /**
-   * A Question card publicly named the holder of the lowest card. The named mind plays it
-   * promptly; every other mind holds back until a card lands (which recalibrates everyone).
-   */
-  AiCoordinator.prototype.onQuestionAnswered = function (holderId, silenceMs) {
-    var r = this.random;
-    this.minds.forEach(function (m) {
-      if (m.id === holderId) {
-        m.hint = 'next';
-        m.hintDueAtMs = silenceMs + r.range(500, 901);
-      } else {
-        m.hint = 'wait';
-      }
-    });
+    this.minds.forEach(function (m) { m.plan = null; });
   };
 
   /** Blind Mode memory: estimate others' face-down cards from silence; remember own cards exactly. */
@@ -295,8 +279,7 @@
         plan = self._makePlan(mind, p, card, floor);
         mind.plan = plan;
       }
-      var dueAt = mind.hint === 'next' ? Math.min(plan.waitMs, mind.hintDueAtMs) : plan.waitMs;
-      var remaining = mind.hint === 'wait' ? Infinity : dueAt - p.silenceDurationMs;
+      var remaining = plan.waitMs - p.silenceDurationMs;
       var target = focusTarget(remaining);
       mind.tension = target >= mind.tension ? target : relaxed(mind.tension, deltaMs, target);
       if (remaining <= 0 && remaining < dueRemaining) {
@@ -442,7 +425,8 @@
 
   var HIDDEN_CARD_VALUE = 0;
   var BLIND_REVEAL_INTERVAL_MS = 850;
-  var QUESTION_GLOW_MS = 5000;
+  var MAX_QUESTION_MESSAGES = 30;
+  var MAX_QUESTION_MESSAGE_LENGTH = 140;
   var CONCENTRATION_DECAY_FACTOR = 2;
   var MAX_SIM_STEP_MS = 50;
   var MAX_NAME_LENGTH = 20;
@@ -470,7 +454,8 @@
     this.lives = Rules.startingLivesFor(2);
     this.shurikens = Rules.STARTING_SHURIKENS;
     this.questions = Rules.STARTING_QUESTIONS;
-    this.questionAnswer = null;
+    this.questionAskerId = null;
+    this.questionMessages = [];
     this.lobbyBlindMode = false;
     this.isBlindMode = false;
     this.concentrationMs = 0;
@@ -529,6 +514,7 @@
         case 'play_lowest_card': this._playLowestCard(intent.playerId); break;
         case 'propose_shuriken': this._proposeShuriken(intent.playerId); break;
         case 'ask_question': this._askQuestion(intent.playerId); break;
+        case 'question_message': this._questionMessage(intent.playerId, intent.text); break;
         case 'vote_shuriken': this._voteShuriken(intent.playerId, !!intent.agree); break;
         case 'acknowledge_overlay': this._acknowledge(intent.playerId); break;
         case 'continue_blind_mode': this._continueIntoBlindMode(intent.requesterId); break;
@@ -566,6 +552,7 @@
       maxShurikens: Rules.MAX_SHURIKENS,
       questions: this.questions,
       maxQuestions: Rules.MAX_QUESTIONS,
+      questionsEnabled: this._questionsEnabled(),
       isBlindMode: this.isBlindMode,
       myHand: (this.hands[playerId] || []).slice(),
       centerPile: this.centerPile.map(function (record, index) {
@@ -577,7 +564,7 @@
       concentrationProgress: clamp(this.concentrationMs / Rules.CONCENTRATION_HOLD_MS, 0, 1),
       pendingReward: this.phase === 'LEVEL_COMPLETE' || this.phase === 'VICTORY'
         ? this.lastAwardedReward
-        : Rules.rewardForLevel(this.level),
+        : Rules.rewardFor(this.level, this._questionsEnabled()),
       lastMistake: this.lastMistake ? deepCopy(this.lastMistake) : null,
       lastShuriken: this.lastShuriken ? deepCopy(this.lastShuriken) : null,
       levelRecap: this._levelEnded() ? this._levelRecap() : null,
@@ -592,12 +579,8 @@
         livesRemaining: this.lives
       } : null,
       shurikenProposedByName: this.shurikenProposerId ? (this._seat(this.shurikenProposerId) || {}).name || null : null,
-      questionAnswer: this.questionAnswer ? {
-        askedByName: this.questionAnswer.askedByName,
-        playerId: this.questionAnswer.playerId,
-        playerName: this.questionAnswer.playerName,
-        remainingMs: this.questionAnswer.remainingMs
-      } : null,
+      questionAskedByName: this.questionAskerId ? (this._seat(this.questionAskerId) || {}).name || null : null,
+      questionMessages: this.questionMessages.map(function (m) { return { byName: m.byName, text: m.text }; }),
       elapsedLevelMs: this.elapsedLevelMs,
       silenceDurationMs: this.silenceDurationMs,
       totalCardsInLevel: this.totalCardsInLevel,
@@ -780,7 +763,8 @@
     this.lastShuriken = null;
     this.blindReveal = null;
     this.shurikenProposerId = null;
-    this.questionAnswer = null;
+    this.questionAskerId = null;
+    this.questionMessages = [];
     this.levelCards = {};
     this.playCounter = 0;
     this.lastAwardedReward = 'NONE';
@@ -863,7 +847,6 @@
     };
     this.centerPile.push(record);
     this.silenceDurationMs = 0;
-    this.questionAnswer = null;
     this.playCounter++;
     this._setFate(played, 'PLAYED', this.playCounter);
     this._dirty = true;
@@ -939,6 +922,15 @@
           this._setPhase('PLAYING');
         }
         break;
+      case 'QUESTION':
+        // The table has talked it through: silence again, everyone recounts from the top card.
+        this.questionAskerId = null;
+        this.questionMessages = [];
+        this.silenceDurationMs = 0;
+        this.ai.recalibrate();
+        this._setPhase('PLAYING');
+        this._dirty = true;
+        break;
       case 'LEVEL_COMPLETE':
         this.level++;
         this._dealLevel();
@@ -957,10 +949,6 @@
     this.elapsedLevelMs += step;
     this.silenceDurationMs += step;
     this._dirty = true;
-    if (this.questionAnswer) {
-      this.questionAnswer.remainingMs -= step;
-      if (this.questionAnswer.remainingMs <= 0) this.questionAnswer = null;
-    }
     var actions = this.ai.tickPlaying(step, this._aiPerceptions());
     this._syncAiTension();
     for (var i = 0; i < actions.length; i++) {
@@ -975,40 +963,36 @@
 
   // -------------------------------------------------------------- Question card
 
+  /** Question cards only exist when at least two humans share the table (AI Minds cannot answer). */
+  Engine.prototype._questionsEnabled = function () {
+    return this.seats.filter(function (s) { return !s.isAi; }).length >= Rules.MIN_HUMANS_FOR_QUESTIONS;
+  };
+
   /**
-   * "Who's next?": any human may spend a Question card during play. Everyone learns which seat
-   * holds the lowest card still in play — never its value — and nothing is discarded.
+   * Spending a Question card breaks the silence: play pauses for everyone (no cards, no AI moves)
+   * while the players ask each other anything. Any human resumes with acknowledge_overlay.
    */
   Engine.prototype._askQuestion = function (playerId) {
-    if (this.phase !== 'PLAYING' || this.questions <= 0) return;
+    if (this.phase !== 'PLAYING' || this.questions <= 0 || !this._questionsEnabled() || this._allHandsEmpty()) return;
     var asker = this._humanSeat(playerId);
     if (!asker) return;
-    var self = this;
-    var holder = null;
-    var lowest = Infinity;
-    this.seats.forEach(function (seat) {
-      var hand = self.hands[seat.id];
-      if (hand && hand.length && hand[0] < lowest) {
-        lowest = hand[0];
-        holder = seat;
-      }
-    });
-    if (!holder) return;
     this.questions--;
-    this.questionAnswer = {
-      askedByName: asker.name,
-      playerId: holder.id,
-      playerName: holder.name,
-      remainingMs: QUESTION_GLOW_MS
-    };
-    this._emit({
-      type: 'question_answered',
-      byPlayerName: asker.name,
-      playerId: holder.id,
-      playerName: holder.name,
-      questionsRemaining: this.questions
-    });
-    this.ai.onQuestionAnswered(holder.id, this.silenceDurationMs);
+    this.questionAskerId = asker.id;
+    this.questionMessages = [];
+    this._setPhase('QUESTION');
+    this._emit({ type: 'question_asked', byPlayerName: asker.name, questionsRemaining: this.questions });
+    this._dirty = true;
+  };
+
+  /** Online rooms: typed questions and answers while question time lasts. */
+  Engine.prototype._questionMessage = function (playerId, text) {
+    if (this.phase !== 'QUESTION') return;
+    var seat = this._humanSeat(playerId);
+    if (!seat) return;
+    var clean = String(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, MAX_QUESTION_MESSAGE_LENGTH);
+    if (!clean) return;
+    this.questionMessages.push({ byName: seat.name, text: clean });
+    if (this.questionMessages.length > MAX_QUESTION_MESSAGES) this.questionMessages.shift();
     this._dirty = true;
   };
 
@@ -1068,7 +1052,6 @@
     });
     this._endVote();
     this.silenceDurationMs = 0;
-    this.questionAnswer = null;
     var summary = { discardedLowestCards: discarded, shurikensRemaining: this.shurikens };
     this.lastShuriken = summary;
     this._emit({ type: 'shuriken_executed', summary: deepCopy(summary) });
@@ -1185,7 +1168,7 @@
   // -------------------------------------------------------------- Level outcome
 
   Engine.prototype._completeLevel = function () {
-    var nominal = Rules.rewardForLevel(this.level);
+    var nominal = Rules.rewardFor(this.level, this._questionsEnabled());
     var applied = this._applyReward(nominal);
     this.lastAwardedReward = applied;
     this.ai.recalibrate();
@@ -1429,6 +1412,6 @@
     createRandom: createRandom,
     HIDDEN_CARD_VALUE: HIDDEN_CARD_VALUE,
     BLIND_REVEAL_INTERVAL_MS: BLIND_REVEAL_INTERVAL_MS,
-    QUESTION_GLOW_MS: QUESTION_GLOW_MS
+    MAX_QUESTION_MESSAGE_LENGTH: MAX_QUESTION_MESSAGE_LENGTH
   };
 });

@@ -2674,55 +2674,6 @@ body[data-invite="1"] .online-note {
   line-height: 1;
 }
 
-.mate.is-next {
-  border-color: var(--gold);
-  animation: next-pulse 1.2s ease-in-out infinite;
-}
-
-.mate.is-next .mate-state {
-  color: var(--gold);
-}
-
-.hand.is-next .card.is-lowest {
-  --glow: rgba(255, 181, 71, 0.95);
-  border-color: var(--gold);
-}
-
-.hand-hint.is-next {
-  color: var(--gold);
-  text-shadow: 0 0 10px rgba(255, 181, 71, 0.6);
-}
-
-.altar-caption .pill.is-answer {
-  border-color: rgba(255, 181, 71, 0.6);
-  box-shadow: 0 0 18px rgba(255, 181, 71, 0.25);
-}
-
-.seat-next {
-  display: none;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 181, 71, 0.18);
-  color: var(--gold);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-}
-
-body[data-mode="duo"] .seat.is-next {
-  border-color: var(--gold);
-  animation: next-pulse 1.2s ease-in-out infinite;
-}
-
-.seat.is-next .seat-next {
-  display: inline-block;
-}
-
-@keyframes next-pulse {
-  0%, 100% { box-shadow: 0 0 12px rgba(255, 181, 71, 0.45); }
-  50% { box-shadow: 0 0 32px rgba(255, 181, 71, 0.9); }
-}
-
 .fx-question {
   background: radial-gradient(circle at 50% 46%, rgba(255, 181, 71, 0.26), transparent 52%);
   animation: fade-out 1.3s ease both;
@@ -2851,4 +2802,59 @@ body[data-mode="duo"] .seat.is-next {
   height: 23px;
   border-radius: 3px;
   border: 1px dashed rgba(180, 191, 224, 0.35);
+}
+
+/* ---------------------------------------------------------------- Question time (online chat) */
+
+.q-log {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 8px 10px;
+  max-height: 150px;
+  overflow-y: auto;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: rgba(7, 8, 22, 0.55);
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--silver);
+}
+
+.q-log li + li {
+  margin-top: 4px;
+}
+
+.q-log b {
+  color: var(--gold);
+}
+
+.q-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.q-form input {
+  min-width: 0;
+  min-height: 46px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border);
+  background: rgba(7, 8, 22, 0.6);
+  font-size: 15px;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.q-form input:focus {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(255, 181, 71, 0.18);
+}
+
+.q-form .btn {
+  min-height: 46px;
+  padding: 0 16px;
 }

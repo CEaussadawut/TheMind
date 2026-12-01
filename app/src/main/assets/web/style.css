@@ -1819,3 +1819,63 @@ body.is-shaking .view-table {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------------------------------------------------------------- Question cards */
+
+.help-row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.q-face {
+  display: grid;
+  place-items: center;
+  background: #0b0d22 url("/art/art_number_card_bg.jpg") center / cover;
+  color: var(--gold);
+  font-weight: 800;
+  text-shadow: 0 0 8px rgba(255, 181, 71, 0.85);
+}
+
+.token.question {
+  background: #0b0d22 url("/art/art_number_card_bg.jpg") center / cover;
+  box-shadow: 0 0 10px rgba(255, 181, 71, 0.35);
+}
+
+.token.question::after {
+  content: "?";
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--gold);
+  font-weight: 800;
+  font-size: 18px;
+  text-shadow: 0 0 8px rgba(255, 181, 71, 0.85);
+}
+
+.token.question.is-usable {
+  cursor: pointer;
+  border-color: rgba(255, 181, 71, 0.75);
+}
+
+.token.question.is-armed {
+  transform: translateY(-4px) scale(1.12);
+  border-color: var(--gold);
+  box-shadow: 0 0 22px var(--gold);
+}
+
+.lvl-reward .q-mini {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 11px;
+}
+
+.ov-art.q-art {
+  font-size: 66px;
+  box-shadow: 0 0 32px rgba(255, 181, 71, 0.55);
+}
+
+.q-art span {
+  line-height: 1;
+}
