@@ -27,6 +27,7 @@
     set_focus_tension: 'playerId',
     play_lowest_card: 'playerId',
     propose_shuriken: 'playerId',
+    ask_question: 'playerId',
     vote_shuriken: 'playerId',
     acknowledge_overlay: 'playerId',
     update_player_name: 'playerId',

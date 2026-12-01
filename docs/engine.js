@@ -1,7 +1,8 @@
 /* The Mind — browser port of the native rules engine and AI Minds.
  *
  * A faithful JavaScript mirror of TheMindEngine.kt and AiMindCoordinator.kt
- * (app/src/main/java/com/themind/game/engine). It accepts the same intent JSON and
+ * (app/src/main/java/com/themind/game/engine), plus one browser-only help item: the
+ * Question card ("who's next?"). It accepts the same intent JSON and
  * produces the same PlayerGameView / GameEvent JSON as the LAN wire protocol, so the
  * table UI renders it exactly as it renders a host phone.
  *
@@ -21,18 +22,21 @@
     MIN_PLAYERS: 2,
     MAX_PLAYERS: 4,
     STARTING_SHURIKENS: 1,
+    STARTING_QUESTIONS: 1,
     MAX_LIVES: 5,
     MAX_SHURIKENS: 3,
+    MAX_QUESTIONS: 3,
     CONCENTRATION_HOLD_MS: 1400,
     maxLevelFor: function (playerCount) {
       var n = clamp(playerCount, 2, 4);
       return n === 2 ? 12 : n === 3 ? 10 : 8;
     },
     startingLivesFor: function (playerCount) { return clamp(playerCount, 2, 4); },
+    /** Browser edition: every level without a star or life grants a Question card. */
     rewardForLevel: function (level) {
       if (level === 2 || level === 5 || level === 8) return 'SHURIKEN';
       if (level === 3 || level === 6 || level === 9) return 'LIFE';
-      return 'NONE';
+      return 'QUESTION';
     }
   };
 
@@ -134,6 +138,8 @@
     this.lastFloor = 0;
     this.blindFloor = 0;
     this.voteCountdownMs = IDLE;
+    this.hint = null;
+    this.hintDueAtMs = 0;
   };
 
   /**
@@ -229,7 +235,26 @@
   };
 
   AiCoordinator.prototype.recalibrate = function () {
-    this.minds.forEach(function (m) { m.plan = null; });
+    this.minds.forEach(function (m) {
+      m.plan = null;
+      m.hint = null;
+    });
+  };
+
+  /**
+   * A Question card publicly named the holder of the lowest card. The named mind plays it
+   * promptly; every other mind holds back until a card lands (which recalibrates everyone).
+   */
+  AiCoordinator.prototype.onQuestionAnswered = function (holderId, silenceMs) {
+    var r = this.random;
+    this.minds.forEach(function (m) {
+      if (m.id === holderId) {
+        m.hint = 'next';
+        m.hintDueAtMs = silenceMs + r.range(500, 901);
+      } else {
+        m.hint = 'wait';
+      }
+    });
   };
 
   /** Blind Mode memory: estimate others' face-down cards from silence; remember own cards exactly. */
@@ -270,7 +295,8 @@
         plan = self._makePlan(mind, p, card, floor);
         mind.plan = plan;
       }
-      var remaining = plan.waitMs - p.silenceDurationMs;
+      var dueAt = mind.hint === 'next' ? Math.min(plan.waitMs, mind.hintDueAtMs) : plan.waitMs;
+      var remaining = mind.hint === 'wait' ? Infinity : dueAt - p.silenceDurationMs;
       var target = focusTarget(remaining);
       mind.tension = target >= mind.tension ? target : relaxed(mind.tension, deltaMs, target);
       if (remaining <= 0 && remaining < dueRemaining) {
@@ -416,6 +442,7 @@
 
   var HIDDEN_CARD_VALUE = 0;
   var BLIND_REVEAL_INTERVAL_MS = 850;
+  var QUESTION_GLOW_MS = 5000;
   var CONCENTRATION_DECAY_FACTOR = 2;
   var MAX_SIM_STEP_MS = 50;
   var MAX_NAME_LENGTH = 20;
@@ -442,6 +469,8 @@
     this.level = 1;
     this.lives = Rules.startingLivesFor(2);
     this.shurikens = Rules.STARTING_SHURIKENS;
+    this.questions = Rules.STARTING_QUESTIONS;
+    this.questionAnswer = null;
     this.lobbyBlindMode = false;
     this.isBlindMode = false;
     this.concentrationMs = 0;
@@ -457,6 +486,8 @@
     this.hands = {};
     this.centerPile = [];
     this.revealedFloors = {};
+    this.levelCards = {};
+    this.playCounter = 0;
   }
 
   /** Subscribe to 'state' (version) or 'event' (GameEvent JSON). Returns an unsubscribe function. */
@@ -497,6 +528,7 @@
         case 'set_focus_tension': this._setFocusTension(intent.playerId, intent.tension); break;
         case 'play_lowest_card': this._playLowestCard(intent.playerId); break;
         case 'propose_shuriken': this._proposeShuriken(intent.playerId); break;
+        case 'ask_question': this._askQuestion(intent.playerId); break;
         case 'vote_shuriken': this._voteShuriken(intent.playerId, !!intent.agree); break;
         case 'acknowledge_overlay': this._acknowledge(intent.playerId); break;
         case 'continue_blind_mode': this._continueIntoBlindMode(intent.requesterId); break;
@@ -532,6 +564,8 @@
       maxLives: Rules.MAX_LIVES,
       shurikens: this.shurikens,
       maxShurikens: Rules.MAX_SHURIKENS,
+      questions: this.questions,
+      maxQuestions: Rules.MAX_QUESTIONS,
       isBlindMode: this.isBlindMode,
       myHand: (this.hands[playerId] || []).slice(),
       centerPile: this.centerPile.map(function (record, index) {
@@ -546,6 +580,7 @@
         : Rules.rewardForLevel(this.level),
       lastMistake: this.lastMistake ? deepCopy(this.lastMistake) : null,
       lastShuriken: this.lastShuriken ? deepCopy(this.lastShuriken) : null,
+      levelRecap: this._levelEnded() ? this._levelRecap() : null,
       blindReveal: reveal ? {
         entries: reveal.entries.map(function (entry, index) {
           return index < reveal.revealedCount
@@ -557,6 +592,12 @@
         livesRemaining: this.lives
       } : null,
       shurikenProposedByName: this.shurikenProposerId ? (this._seat(this.shurikenProposerId) || {}).name || null : null,
+      questionAnswer: this.questionAnswer ? {
+        askedByName: this.questionAnswer.askedByName,
+        playerId: this.questionAnswer.playerId,
+        playerName: this.questionAnswer.playerName,
+        remainingMs: this.questionAnswer.remainingMs
+      } : null,
       elapsedLevelMs: this.elapsedLevelMs,
       silenceDurationMs: this.silenceDurationMs,
       totalCardsInLevel: this.totalCardsInLevel,
@@ -588,6 +629,7 @@
       Object.keys(this.hands).forEach(function (id) { all = all.concat(self.hands[id]); });
       if (new Set(all).size !== all.length) throw new Error('Duplicate cards across hands');
       this.totalCardsInLevel = all.length + this.centerPile.length;
+      this._recordDeal();
       this.ai.recalibrate();
       this._dirty = true;
     });
@@ -662,6 +704,7 @@
     this.level = 1;
     this.lives = Rules.startingLivesFor(this.seats.length);
     this.shurikens = Rules.STARTING_SHURIKENS;
+    this.questions = Rules.STARTING_QUESTIONS;
     this.isBlindMode = this.lobbyBlindMode;
     this._dealLevel();
   };
@@ -696,6 +739,7 @@
     this.level = 1;
     this.lives = Rules.startingLivesFor(this.seats.length);
     this.shurikens = Rules.STARTING_SHURIKENS;
+    this.questions = Rules.STARTING_QUESTIONS;
   };
 
   Engine.prototype._updateConnection = function (seat, connected) {
@@ -723,6 +767,7 @@
       resetTransientState(seat);
     });
     this.totalCardsInLevel = this.seats.length * this.level;
+    this._recordDeal();
     this.ai.onLevelDealt();
     this._setPhase('CONCENTRATING');
     this._dirty = true;
@@ -735,6 +780,9 @@
     this.lastShuriken = null;
     this.blindReveal = null;
     this.shurikenProposerId = null;
+    this.questionAnswer = null;
+    this.levelCards = {};
+    this.playCounter = 0;
     this.lastAwardedReward = 'NONE';
     this.concentrationMs = 0;
     this.elapsedLevelMs = 0;
@@ -815,6 +863,9 @@
     };
     this.centerPile.push(record);
     this.silenceDurationMs = 0;
+    this.questionAnswer = null;
+    this.playCounter++;
+    this._setFate(played, 'PLAYED', this.playCounter);
     this._dirty = true;
     // Face-down values never leave the engine before the reveal (events, pitched audio).
     this._emit({
@@ -832,7 +883,13 @@
       return;
     }
     var lower = this._removeCardsBelow(played);
-    if (lower.length) this._triggerMistake(seat, played, lower);
+    if (lower.length) {
+      // Played too early: it costs the life; every lower card it skipped is lost.
+      this._setFate(played, 'MISTAKE');
+      var self = this;
+      lower.forEach(function (c) { self._setFate(c.value, 'DISCARDED'); });
+      this._triggerMistake(seat, played, lower);
+    }
     else if (this._allHandsEmpty()) this._completeLevel();
   };
 
@@ -900,6 +957,10 @@
     this.elapsedLevelMs += step;
     this.silenceDurationMs += step;
     this._dirty = true;
+    if (this.questionAnswer) {
+      this.questionAnswer.remainingMs -= step;
+      if (this.questionAnswer.remainingMs <= 0) this.questionAnswer = null;
+    }
     var actions = this.ai.tickPlaying(step, this._aiPerceptions());
     this._syncAiTension();
     for (var i = 0; i < actions.length; i++) {
@@ -910,6 +971,45 @@
       }
     }
     this._syncAiTension();
+  };
+
+  // -------------------------------------------------------------- Question card
+
+  /**
+   * "Who's next?": any human may spend a Question card during play. Everyone learns which seat
+   * holds the lowest card still in play — never its value — and nothing is discarded.
+   */
+  Engine.prototype._askQuestion = function (playerId) {
+    if (this.phase !== 'PLAYING' || this.questions <= 0) return;
+    var asker = this._humanSeat(playerId);
+    if (!asker) return;
+    var self = this;
+    var holder = null;
+    var lowest = Infinity;
+    this.seats.forEach(function (seat) {
+      var hand = self.hands[seat.id];
+      if (hand && hand.length && hand[0] < lowest) {
+        lowest = hand[0];
+        holder = seat;
+      }
+    });
+    if (!holder) return;
+    this.questions--;
+    this.questionAnswer = {
+      askedByName: asker.name,
+      playerId: holder.id,
+      playerName: holder.name,
+      remainingMs: QUESTION_GLOW_MS
+    };
+    this._emit({
+      type: 'question_answered',
+      byPlayerName: asker.name,
+      playerId: holder.id,
+      playerName: holder.name,
+      questionsRemaining: this.questions
+    });
+    this.ai.onQuestionAnswered(holder.id, this.silenceDurationMs);
+    this._dirty = true;
   };
 
   // -------------------------------------------------------------- Throwing Star
@@ -964,9 +1064,11 @@
     discarded.sort(function (a, b) { return a.value - b.value; });
     discarded.forEach(function (c) {
       self.revealedFloors[c.ownerPlayerId] = Math.max(self.revealedFloors[c.ownerPlayerId] || 0, c.value);
+      self._setFate(c.value, 'STAR');
     });
     this._endVote();
     this.silenceDurationMs = 0;
+    this.questionAnswer = null;
     var summary = { discardedLowestCards: discarded, shurikensRemaining: this.shurikens };
     this.lastShuriken = summary;
     this._emit({ type: 'shuriken_executed', summary: deepCopy(summary) });
@@ -1001,9 +1103,11 @@
 
   Engine.prototype._beginBlindReveal = function () {
     var highestSoFar = 0;
+    var self = this;
     var entries = this.centerPile.map(function (record) {
       var outOfOrder = record.value < highestSoFar;
       if (!outOfOrder) highestSoFar = record.value;
+      else self._setFate(record.value, 'MISTAKE');
       return { value: record.value, playedByName: record.playedByName, isOutOfOrder: outOfOrder };
     });
     this.ai.recalibrate();
@@ -1036,6 +1140,48 @@
     if (reveal.revealedCount >= reveal.entries.length && this.lives <= 0) this._defeat();
   };
 
+  // -------------------------------------------------------------- Level recap
+
+  /** Remembers who was dealt every card this level, to reveal the true order once it ends. */
+  Engine.prototype._recordDeal = function () {
+    var self = this;
+    this.levelCards = {};
+    this.seats.forEach(function (seat) {
+      (self.hands[seat.id] || []).forEach(function (value) {
+        self.levelCards[value] = { playerId: seat.id, fate: 'UNPLAYED', order: null };
+      });
+    });
+    this.playCounter = 0;
+    this.centerPile.forEach(function (record) {
+      self.levelCards[record.value] = { playerId: record.playedByPlayerId, fate: 'PLAYED', order: ++self.playCounter };
+    });
+  };
+
+  Engine.prototype._setFate = function (value, fate, order) {
+    var card = this.levelCards[value];
+    if (!card) return;
+    card.fate = fate;
+    if (order != null) card.order = order;
+  };
+
+  Engine.prototype._levelEnded = function () {
+    return this.phase === 'LEVEL_COMPLETE' || this.phase === 'VICTORY' || this.phase === 'DEFEAT';
+  };
+
+  /**
+   * Every card dealt this level in true ascending order, with its holder and fate:
+   * PLAYED (with its play order), MISTAKE (played out of order), DISCARDED (lost to a mistake),
+   * STAR (thrown away by a throwing star) or UNPLAYED. Only exposed once the level is over.
+   */
+  Engine.prototype._levelRecap = function () {
+    var self = this;
+    return Object.keys(this.levelCards).map(Number).sort(byNumber).map(function (value) {
+      var card = self.levelCards[value];
+      var seat = self._seat(card.playerId);
+      return { value: value, playerId: card.playerId, playerName: seat ? seat.name : '', fate: card.fate, order: card.order };
+    });
+  };
+
   // -------------------------------------------------------------- Level outcome
 
   Engine.prototype._completeLevel = function () {
@@ -1045,7 +1191,7 @@
     this.ai.recalibrate();
     this._emit({ type: 'level_cleared', completedLevel: this.level, reward: applied });
     if (applied !== nominal) {
-      var what = nominal === 'LIFE' ? 'lives' : 'throwing stars';
+      var what = nominal === 'LIFE' ? 'lives' : nominal === 'SHURIKEN' ? 'throwing stars' : 'question cards';
       this._emit({ type: 'info_toast', message: 'Already at max ' + what + ' — level ' + this.level + ' bonus forfeited' });
     }
     if (this.level >= Rules.maxLevelFor(this.seats.length)) {
@@ -1064,6 +1210,10 @@
     }
     if (reward === 'SHURIKEN') {
       if (this.shurikens < Rules.MAX_SHURIKENS) { this.shurikens++; return 'SHURIKEN'; }
+      return 'NONE';
+    }
+    if (reward === 'QUESTION') {
+      if (this.questions < Rules.MAX_QUESTIONS) { this.questions++; return 'QUESTION'; }
       return 'NONE';
     }
     return 'NONE';
@@ -1278,6 +1428,7 @@
     estimatedStepsCounted: estimatedStepsCounted,
     createRandom: createRandom,
     HIDDEN_CARD_VALUE: HIDDEN_CARD_VALUE,
-    BLIND_REVEAL_INTERVAL_MS: BLIND_REVEAL_INTERVAL_MS
+    BLIND_REVEAL_INTERVAL_MS: BLIND_REVEAL_INTERVAL_MS,
+    QUESTION_GLOW_MS: QUESTION_GLOW_MS
   };
 });

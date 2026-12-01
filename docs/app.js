@@ -86,9 +86,14 @@
     toastKeys: {},
     seatHold: { p1: false, p2: false },
     seatStarArmedUntil: { p1: 0, p2: 0 },
+    seatAskArmedUntil: { p1: 0, p2: 0 },
+    questionArmedUntil: 0,
+    recapSeen: '',
     seatKeys: { p1: '', p2: '' }
   };
   if (S.invite) S.mode = 'online';
+  // One rules source: the engine's reward schedule (with Question cards) drives the HUD tags.
+  Rules.rewardFor = MindEngine.Rules.rewardForLevel;
 
   function sanitizeMinds(list) {
     var picked = (Array.isArray(list) ? list : ['ZEN', 'ORACLE']).filter(function (p, i, all) {
@@ -362,6 +367,7 @@
     tension: function (t) { return { type: 'set_focus_tension', playerId: S.playerId, tension: t }; },
     play: function (id) { return { type: 'play_lowest_card', playerId: id || S.playerId }; },
     propose: function (id) { return { type: 'propose_shuriken', playerId: id || S.playerId }; },
+    ask: function (id) { return { type: 'ask_question', playerId: id || S.playerId }; },
     vote: function (agree, id) { return { type: 'vote_shuriken', playerId: id || S.playerId, agree: !!agree }; },
     ack: function () { return withPhase({ type: 'acknowledge_overlay', playerId: S.playerId }); },
     blind: function () { return withPhase({ type: 'continue_blind_mode', requesterId: S.playerId }); },
@@ -921,7 +927,7 @@
     var n = players.length;
     $('lobby-rules').textContent = n < 2
       ? 'Waiting for at least one more mind'
-      : n + ' Minds · Levels 1–' + Rules.maxLevelFor(n) + ' · ' + Rules.livesFor(n) + ' Lives · 1 Throwing Star';
+      : n + ' Minds · Levels 1–' + Rules.maxLevelFor(n) + ' · ' + Rules.livesFor(n) + ' Lives · 1 Star · 1 Question';
     $('lobby-blind-toggle').checked = !!(v && v.isBlindMode);
     $('lobby-blind').hidden = !(v && v.isBlindMode);
     var ready = hosting && !!net.room && n >= 2;
@@ -1074,6 +1080,14 @@
         Sound.defeat();
         fx('defeat', 2000);
         buzz([120, 120, 160]);
+        break;
+      case 'question_answered':
+        Sound.shurikenProposed();
+        fx('question', 1300);
+        buzz([15, 40, 15]);
+        toast(e.playerId === S.playerId && S.mode !== 'duo'
+          ? e.byPlayerName + ' asked: you hold the lowest card'
+          : e.byPlayerName + ' asked: ' + e.playerName + ' holds the lowest card');
         break;
       case 'info_toast':
         if (e.message) toast(e.message);
@@ -1253,7 +1267,154 @@
     });
     var n = S.mode === 'duo' ? 2 : 1 + S.minds.length;
     $('setup-rules').textContent = n + ' Minds · Levels 1–' + Rules.maxLevelFor(n) + ' · ' +
-      Rules.livesFor(n) + ' Lives · 1 Throwing Star' + (setupBlind.checked ? ' · Blind' : '');
+      Rules.livesFor(n) + ' Lives · 1 Star · 1 Question' + (setupBlind.checked ? ' · Blind' : '');
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Help items: throwing stars & question cards
+  // ------------------------------------------------------------------------------------------
+
+  /** One compact chip per help item (art + count), so 5 lives, 3 stars and 3 questions fit a phone HUD. */
+  function renderHelp(container, kind, count, usable, onTap) {
+    var chip = container.querySelector('.help-chip');
+    if (!chip) {
+      chip = el('button', 'help-chip ' + kind);
+      chip.type = 'button';
+      chip.appendChild(kind === 'question' ? el('span', 'help-art q-face', '?') : el('span', 'help-art'));
+      chip.appendChild(el('span', 'help-count'));
+      chip.addEventListener('click', onTap);
+      container.appendChild(chip);
+    }
+    count = Math.max(0, count | 0);
+    chip.querySelector('.help-count').textContent = '×' + count;
+    chip.setAttribute('aria-label', (kind === 'star' ? 'Throwing stars: ' : 'Question cards: ') + count);
+    chip.classList.toggle('is-empty', count === 0);
+    chip.classList.toggle('is-usable', usable);
+    if (!usable) chip.classList.remove('is-armed');
+  }
+
+  function rewardIcon(reward) {
+    if (reward === 'QUESTION') return el('span', 'q-face q-mini', '?');
+    var img = el('img');
+    img.alt = '';
+    img.src = reward === 'LIFE' ? 'art/art_life_rabbit.jpg' : 'art/art_shuriken_card.jpg';
+    return img;
+  }
+
+  function questionArt() {
+    var art = el('div', 'ov-art q-face q-art');
+    art.appendChild(el('span', null, '?'));
+    return art;
+  }
+
+  function onQuestionTap(ev) {
+    var v = S.view;
+    if (S.mode === 'duo' || !v || v.phase !== 'PLAYING' || v.questions <= 0) return;
+    var chip = ev.currentTarget;
+    if (now() < S.questionArmedUntil) {
+      S.questionArmedUntil = 0;
+      chip.classList.remove('is-armed');
+      send(Intent.ask());
+      return;
+    }
+    S.questionArmedUntil = now() + 2500;
+    chip.classList.add('is-armed');
+    Sound.tick();
+    buzz(10);
+    toast('Tap the question again to ask: who\'s next?');
+    setTimeout(function () { chip.classList.remove('is-armed'); }, 2500);
+  }
+
+  /** Highlights whoever the latest Question card named, for every view of the table. */
+  function renderAnswer(v) {
+    var answer = v.phase === 'PLAYING' ? v.questionAnswer : null;
+    var holder = answer ? answer.playerId : null;
+    if (S.mode === 'duo') {
+      SEATS.forEach(function (id) { $('seat-' + id).classList.toggle('is-next', holder === id); });
+    } else {
+      document.querySelectorAll('#teammates .mate').forEach(function (chip) {
+        var next = chip.dataset.key === holder;
+        chip.classList.toggle('is-next', next);
+        if (next) chip.querySelector('.mate-state').textContent = 'LOWEST CARD';
+      });
+      var mine = holder === S.playerId;
+      hand.classList.toggle('is-next', mine);
+      var hint = $('hand-hint');
+      hint.classList.toggle('is-next', mine);
+      if (mine) hint.textContent = 'You hold the lowest card';
+    }
+    if (answer) {
+      var caption = $('altar-caption');
+      caption.textContent = '';
+      var who = holder === S.playerId && S.mode !== 'duo' ? 'You hold' : answer.playerName + ' holds';
+      caption.appendChild(el('span', 'pill is-answer', answer.askedByName + ' asked · ' + who + ' the lowest card'));
+    }
+  }
+
+  /** A teammate's remaining hand as a small fan of face-down backs (values stay secret). */
+  function renderMateFan(fan, count) {
+    var shown = Math.min(Math.max(count | 0, 0), 12);
+    while (fan.children.length < shown) fan.appendChild(el('span', 'mate-back'));
+    while (fan.children.length > shown) fan.lastChild.remove();
+    fan.classList.toggle('is-empty', shown === 0);
+    fan.style.setProperty('--step', (shown <= 4 ? 8 : shown <= 8 ? 5 : 3.5) + 'px');
+    Array.prototype.forEach.call(fan.children, function (back, i) {
+      var t = shown > 1 ? i / (shown - 1) - 0.5 : 0;
+      back.style.setProperty('--r', (t * Math.min(7 * shown, 36)).toFixed(1) + 'deg');
+    });
+    fan.setAttribute('aria-label', count === 1 ? '1 card left' : count + ' cards left');
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Level recap: the true card order, shown before every level result
+  // ------------------------------------------------------------------------------------------
+
+  /** Identifies one level ending; null when there is nothing to recap (Blind Mode has its own reveal). */
+  function levelRecapKey(v) {
+    if (v.isBlindMode || !v.levelRecap || !v.levelRecap.length) return null;
+    if (v.phase !== 'LEVEL_COMPLETE' && v.phase !== 'VICTORY' && v.phase !== 'DEFEAT') return null;
+    return v.phase + ':' + v.level + ':' + v.levelRecap.map(function (c) { return c.value; }).join('.');
+  }
+
+  var FATE_LABEL = { DISCARDED: 'lost', STAR: 'star', UNPLAYED: 'unplayed' };
+
+  function buildRecap(card, v, recapKey) {
+    var cards = v.levelRecap;
+    var failed = v.phase === 'DEFEAT';
+    var counts = {};
+    cards.forEach(function (c) { counts[c.fate] = (counts[c.fate] || 0) + 1; });
+    card.appendChild(el('p', 'ov-eyebrow', 'LEVEL ' + v.level + ' · THE TRUE ORDER'));
+    card.appendChild(el('h2', 'ov-title' + (failed ? ' is-crimson' : counts.MISTAKE ? '' : ' is-gold'),
+      failed ? 'Where it slipped' : counts.MISTAKE ? 'Every card, in order' : 'Perfectly in sync'));
+    var row = el('div', 'ov-cards recap-cards' + (cards.length > 16 ? ' is-dense' : ''));
+    cards.forEach(function (c, i) {
+      var item = el('div', 'ov-card-item recap-item fate-' + c.fate);
+      var node = makeCard(c.value, false, 'is-mini' + (c.fate === 'MISTAKE' ? ' is-error' : ''));
+      node.style.animationDelay = Math.min(i * 0.06, 1.6) + 's';
+      item.appendChild(node);
+      var mine = c.playerId === S.playerId && S.mode !== 'duo';
+      item.appendChild(el('span', 'recap-name', mine ? 'you' : c.playerName));
+      var fate = c.fate === 'PLAYED' || c.fate === 'MISTAKE'
+        ? '#' + c.order + (c.fate === 'MISTAKE' ? ' ✗' : '')
+        : FATE_LABEL[c.fate] || '';
+      item.appendChild(el('span', 'recap-fate', fate));
+      row.appendChild(item);
+    });
+    card.appendChild(row);
+    var stats = el('div', 'ov-stats');
+    stats.appendChild(stat('In order', counts.PLAYED || 0));
+    if (counts.MISTAKE) stats.appendChild(stat('Out of order', counts.MISTAKE));
+    if (counts.DISCARDED) stats.appendChild(stat('Lost', counts.DISCARDED));
+    if (counts.STAR) stats.appendChild(stat('Stars', counts.STAR));
+    if (counts.UNPLAYED) stats.appendChild(stat('Unplayed', counts.UNPLAYED));
+    card.appendChild(stats);
+    card.appendChild(el('p', 'ov-note', '#n is the order each card was played'));
+    var actions = el('div', 'ov-actions');
+    actions.appendChild(button('SEE RESULT →', 'btn-primary btn-glow', function () {
+      S.recapSeen = recapKey;
+      scheduleRender();
+    }));
+    card.appendChild(actions);
   }
 
   // ------------------------------------------------------------------------------------------
@@ -1278,16 +1439,15 @@
       rewardTag.hidden = false;
       rewardTag.dataset.reward = reward;
       rewardTag.textContent = '';
-      var img = el('img');
-      img.alt = '';
-      img.src = reward === 'LIFE' ? 'art/art_life_rabbit.jpg' : 'art/art_shuriken_card.jpg';
-      rewardTag.appendChild(img);
+      rewardTag.appendChild(rewardIcon(reward));
       rewardTag.appendChild(document.createTextNode('+1'));
     }
     $('lvl-blind').hidden = !v.isBlindMode;
     renderTokens($('lives'), 'life', v.lives, false);
     var canPropose = S.mode !== 'duo' && v.phase === 'PLAYING' && v.shurikens > 0 && v.cardsRemainingInLevel > 0;
-    renderTokens($('stars'), 'star', v.shurikens, canPropose);
+    renderHelp($('stars'), 'star', v.shurikens, canPropose, onStarTap);
+    var canAsk = S.mode !== 'duo' && v.phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0;
+    renderHelp($('questions'), 'question', v.questions, canAsk, onQuestionTap);
 
     // Silence tension
     var tension = v.phase === 'PLAYING' ? clamp((v.silenceDurationMs || 0) / 9000, 0, 1) : 0;
@@ -1309,6 +1469,7 @@
       renderHand(v);
     }
     renderAltar(v, players, prev);
+    renderAnswer(v);
     renderOverlay(v, players);
   }
 
@@ -1357,8 +1518,7 @@
     var mates = players.filter(function (p) { return p.id !== S.playerId; });
     reconcile($('teammates'), mates, function (p) { return p.id; }, function () {
       var chip = el('div', 'mate');
-      var mini = el('div', 'mate-mini');
-      mini.appendChild(el('span', 'mate-count'));
+      var mini = el('div', 'mate-fan');
       var text = el('div', 'mate-text');
       text.appendChild(el('span', 'mate-name'));
       text.appendChild(el('span', 'mate-state'));
@@ -1368,7 +1528,7 @@
     }, function (chip, p) {
       chip.style.setProperty('--accent', hexColor(p.avatarColorHex));
       chip.style.setProperty('--t', clamp(p.focusTension || 0, 0, 1).toFixed(2));
-      chip.querySelector('.mate-count').textContent = p.cardCount;
+      renderMateFan(chip.querySelector('.mate-fan'), p.cardCount);
       chip.querySelector('.mate-name').textContent = p.name;
       chip.classList.toggle('is-offline', !p.isConnected);
       chip.classList.toggle('is-touching', v.phase === 'CONCENTRATING' && p.isTouchingTable);
@@ -1380,7 +1540,7 @@
         chip.classList.add('vote-' + p.shurikenVote);
         state = p.shurikenVote === 'AGREED' ? 'AGREES' : p.shurikenVote === 'DECLINED' ? 'DECLINED' : 'DECIDING';
       } else if (p.isAi) state = (p.aiPersonality || 'AI') + ' MIND';
-      else state = p.cardCount === 1 ? '1 CARD' : p.cardCount + ' CARDS';
+      else state = 'MIND';
       chip.querySelector('.mate-state').textContent = state;
     });
   }
@@ -1639,7 +1799,8 @@
     head.appendChild(el('span', 'seat-dot'));
     head.appendChild(el('span', 'seat-name'));
     head.appendChild(el('span', 'seat-count'));
-    head.appendChild(el('span', 'seat-keys', id === 'p1' ? 'A hold · S play · D star' : 'L hold · K play · J star'));
+    head.appendChild(el('span', 'seat-next', 'LOWEST CARD'));
+    head.appendChild(el('span', 'seat-keys', id === 'p1' ? 'A hold · S play · D star · Q ask' : 'L hold · K play · J star · P ask'));
     node.appendChild(head);
     node.appendChild(el('div', 'seat-hand'));
 
@@ -1655,6 +1816,10 @@
     actions.appendChild(pad);
     actions.appendChild(play);
     actions.appendChild(star);
+    var ask = el('button', 'seat-ask');
+    ask.type = 'button';
+    ask.setAttribute('aria-label', 'Ask a question: who is next?');
+    actions.appendChild(ask);
     node.appendChild(actions);
 
     var vote = el('div', 'seat-vote');
@@ -1678,6 +1843,7 @@
     pad.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
     play.addEventListener('click', function () { seatPlay(id); });
     star.addEventListener('click', function () { seatStar(id, false); });
+    ask.addEventListener('click', function () { seatAsk(id, false); });
     agree.addEventListener('click', function () { seatVote(id, true); });
     decline.addEventListener('click', function () { seatVote(id, false); });
     return node;
@@ -1727,6 +1893,23 @@
       S.seatStarArmedUntil[id] = now() + 2500;
       Sound.tick();
       toast('Tap the star again to propose it');
+      setTimeout(scheduleRender, 2550);
+    }
+    scheduleRender();
+  }
+
+  /** Same two-tap safety as the star on touch; a keyboard press asks directly. */
+  function seatAsk(id, direct) {
+    var v = seatView(id);
+    if (!v || v.phase !== 'PLAYING' || v.questions <= 0 || v.cardsRemainingInLevel <= 0) return;
+    Sound.unlock();
+    if (direct || now() < S.seatAskArmedUntil[id]) {
+      S.seatAskArmedUntil[id] = 0;
+      send(Intent.ask(id));
+    } else {
+      S.seatAskArmedUntil[id] = now() + 2500;
+      Sound.tick();
+      toast('Tap the question again to ask: who\'s next?');
       setTimeout(scheduleRender, 2550);
     }
     scheduleRender();
@@ -1793,6 +1976,14 @@
     star.appendChild(el('span', 'seat-star-art'));
     star.appendChild(el('span', 'seat-star-count', '×' + v.shurikens));
 
+    var ask = node.querySelector('.seat-ask');
+    var canAsk = phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0;
+    ask.disabled = !canAsk;
+    ask.classList.toggle('is-armed', canAsk && now() < S.seatAskArmedUntil[id]);
+    ask.textContent = '';
+    ask.appendChild(el('span', 'q-face seat-ask-art', '?'));
+    ask.appendChild(el('span', 'seat-star-count', '×' + v.questions));
+
     var voting = phase === 'SHURIKEN_VOTE';
     node.classList.toggle('is-voting', voting);
     var voted = me.shurikenVote !== 'PENDING';
@@ -1841,6 +2032,9 @@
         break;
     }
 
+    var recapKey = levelRecapKey(v);
+    if (recapKey && S.recapSeen !== recapKey) key = 'recap:' + recapKey;
+
     if (!key) {
       if (!overlay.hidden) overlay.hidden = true;
       S.overlayKey = '';
@@ -1856,6 +2050,12 @@
       card.style.animation = '';
     }
     overlay.hidden = false;
+    var isRecap = key.indexOf('recap:') === 0;
+    card.classList.toggle('recap-card', isRecap);
+    if (isRecap) {
+      buildRecap(card, v, recapKey);
+      return;
+    }
 
     switch (v.phase) {
       case 'SHURIKEN_VOTE': buildVote(card, v, players, me); break;
@@ -1955,6 +2155,9 @@
     } else if (v.pendingReward === 'SHURIKEN') {
       card.appendChild(artImg('art/art_shuriken_card.jpg'));
       card.appendChild(el('p', 'ov-text', '+1 THROWING STAR EARNED'));
+    } else if (v.pendingReward === 'QUESTION') {
+      card.appendChild(questionArt());
+      card.appendChild(el('p', 'ov-text', '+1 QUESTION CARD EARNED'));
     } else {
       card.appendChild(artImg('art/art_title_rabbit.jpg', 'is-round'));
       card.appendChild(el('p', 'ov-text', 'Next: everyone receives ' + (v.level + 1) + ' cards.'));
@@ -1962,6 +2165,7 @@
     var stats = el('div', 'ov-stats');
     stats.appendChild(stat('Lives', v.lives));
     stats.appendChild(stat('Stars', v.shurikens));
+    stats.appendChild(stat('Questions', v.questions));
     card.appendChild(stats);
     var actions = el('div', 'ov-actions');
     actions.appendChild(button('NEXT LEVEL →', 'btn-primary btn-glow', function (b) { b.disabled = true; send(Intent.ack()); }));
@@ -2002,6 +2206,7 @@
     var stats = el('div', 'ov-stats');
     stats.appendChild(stat('Lives', v.lives));
     stats.appendChild(stat('Stars', v.shurikens));
+    stats.appendChild(stat('Questions', v.questions));
     card.appendChild(stats);
     var actions = el('div', 'ov-actions');
     if (!v.isBlindMode) actions.appendChild(button('ENTER BLIND MODE', 'btn-magenta', function () { send(Intent.blind()); }));
@@ -2181,8 +2386,8 @@
   });
 
   var DUO_KEYS = {
-    a: ['p1', 'hold'], s: ['p1', 'play'], d: ['p1', 'star'], f: ['p1', 'decline'],
-    l: ['p2', 'hold'], k: ['p2', 'play'], j: ['p2', 'star'], h: ['p2', 'decline']
+    a: ['p1', 'hold'], s: ['p1', 'play'], d: ['p1', 'star'], f: ['p1', 'decline'], q: ['p1', 'ask'],
+    l: ['p2', 'hold'], k: ['p2', 'play'], j: ['p2', 'star'], h: ['p2', 'decline'], p: ['p2', 'ask']
   };
 
   function typingTarget(ev) {
@@ -2212,7 +2417,13 @@
       if (binding[1] === 'hold') seatHold(seat);
       else if (binding[1] === 'play') seatPlay(seat);
       else if (binding[1] === 'star') seatStar(seat, true);
+      else if (binding[1] === 'ask') seatAsk(seat, true);
       else seatVote(seat, false);
+      return;
+    }
+
+    if ((ev.key === 'q' || ev.key === 'Q') && !ev.repeat) {
+      if (v.phase === 'PLAYING' && v.questions > 0 && v.cardsRemainingInLevel > 0) send(Intent.ask());
       return;
     }
 

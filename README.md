@@ -14,7 +14,7 @@ ascending order as a team without saying a word.
 |---|---|---|
 | Play | Open the link above, nothing to install | Kotlin + Jetpack Compose + AGSL shaders |
 | Modes | Online rooms (share a link) · 1–3 AI Minds · 2 players on one screen | LAN multiplayer (host phone + QR join from any browser) · 2 players on one phone · AI Minds |
-| Rules engine | `docs/engine.js`, a line-for-line port of the Kotlin engine | `app/src/main/java/com/themind/game/engine/` |
+| Rules engine | `docs/engine.js`, a port of the Kotlin engine plus the browser extras below | `app/src/main/java/com/themind/game/engine/` |
 
 Both editions implement the full rulebook: 2–4 players (12 / 10 / 8 levels), level rewards with
 the 5-life / 3-star caps, mistakes that discard every lower card, unanimous throwing-star votes,
@@ -39,6 +39,17 @@ jsDelivr with pinned integrity hashes). PeerJS's free cloud server only introduc
 to each other, and its relay is used when a network blocks direct connections. Keep the host
 page open while you play, because closing it ends the room. A guest who drops out can reopen the
 link to take the same seat back.
+
+### Browser-only extras
+
+- **Question cards.** The team starts with one and earns one on every level that gives no
+  throwing star or life (max 3). Anyone can spend one during play to ask *who's next?* The
+  player holding the lowest card glows for five seconds. The value stays secret, nothing is
+  discarded, and AI Minds use the answer too.
+- **The true order.** Before every level result, success or failure, the table shows every card
+  of the level in ascending order: who held it, when it was played, and whether it was played out
+  of order, lost to a mistake, thrown away by a star or never played.
+- **Teammates' hands** appear as face-down card backs instead of a number.
 
 ### Running locally
 

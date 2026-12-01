@@ -97,21 +97,122 @@ test('every level deals unique, strictly ascending hands', () => {
 
 // ------------------------------------------------------------------ Rewards & caps
 
-test('two player campaign grants exact rewards and caps stars at three', () => {
+test('two player campaign grants exact rewards and caps stars and questions at three', () => {
   const h = harness();
-  const expected = [[2, 1], [2, 2], [3, 2], [3, 2], [3, 3], [4, 3], [4, 3], [4, 3], [5, 3], [5, 3], [5, 3], [5, 3]];
-  expected.forEach(([lives, stars], i) => {
+  assert.equal(h.view().questions, 1, 'everyone starts with one question card');
+  assert.equal(h.view().maxQuestions, 3);
+  const expected = [
+    [2, 1, 2], [2, 2, 2], [3, 2, 2], [3, 2, 3], [3, 3, 3], [4, 3, 3],
+    [4, 3, 3], [4, 3, 3], [5, 3, 3], [5, 3, 3], [5, 3, 3], [5, 3, 3]
+  ];
+  expected.forEach(([lives, stars, questions], i) => {
     h.clearLevel();
     assert.equal(h.view().lives, lives, `lives after level ${i + 1}`);
     assert.equal(h.view().shurikens, stars, `stars after level ${i + 1}`);
+    assert.equal(h.view().questions, questions, `questions after level ${i + 1}`);
     if (i < 11) { assert.equal(h.phase(), 'LEVEL_COMPLETE'); h.ack(); }
   });
   assert.equal(h.phase(), 'VICTORY');
   assert.deepEqual(h.eventsOf('level_cleared').map((e) => e.reward), [
-    'NONE', 'SHURIKEN', 'LIFE', 'NONE', 'SHURIKEN', 'LIFE', 'NONE', 'NONE', 'LIFE', 'NONE', 'NONE', 'NONE'
+    'QUESTION', 'SHURIKEN', 'LIFE', 'QUESTION', 'SHURIKEN', 'LIFE', 'NONE', 'NONE', 'LIFE', 'NONE', 'NONE', 'NONE'
   ]);
+  assert.ok(h.eventsOf('info_toast').some((e) => e.message.includes('question cards') && e.message.includes('level 7')));
   assert.deepEqual(h.eventsOf('victory_achieved'), [{ type: 'victory_achieved', isBlindMode: false, livesRemaining: 5 }]);
   assert.ok(h.eventsOf('info_toast').some((e) => e.message.includes('level 8')));
+});
+
+test('question card rewards land on every level without a star or a life', () => {
+  const rewards = Array.from({ length: 12 }, (_, i) => M.Rules.rewardForLevel(i + 1));
+  assert.deepEqual(rewards, [
+    'QUESTION', 'SHURIKEN', 'LIFE', 'QUESTION', 'SHURIKEN', 'LIFE',
+    'QUESTION', 'SHURIKEN', 'LIFE', 'QUESTION', 'QUESTION', 'QUESTION'
+  ]);
+});
+
+test('asking names the holder of the lowest card, never its value, and discards nothing', () => {
+  const h = harness({ humans: 3 });
+  h.concentrate();
+  h.rig({ p1: [40, 80], p2: [20, 90], p3: [60] });
+  h.tick(700);
+  h.engine.dispatch({ type: 'ask_question', playerId: 'p3' });
+  const v = h.view();
+  assert.equal(v.questions, 0);
+  assert.deepEqual(v.questionAnswer, { askedByName: 'Cyd', playerId: 'p2', playerName: 'Bea', remainingMs: M.QUESTION_GLOW_MS });
+  assert.deepEqual(h.eventsOf('question_answered'), [
+    { type: 'question_answered', byPlayerName: 'Cyd', playerId: 'p2', playerName: 'Bea', questionsRemaining: 0 }
+  ]);
+  assert.deepEqual(h.hand('p2'), [20, 90], 'nothing is discarded');
+  assert.equal(v.silenceDurationMs, 700, 'asking is not a card play');
+  const strip = (x) => ({ ...x, localPlayerId: '', myHand: [] });
+  assert.deepEqual(strip(h.view('p1')), strip(h.view('p2')), 'everyone sees the same answer');
+
+  h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
+  assert.equal(h.eventsOf('question_answered').length, 1, 'no cards left to ask with');
+});
+
+test('questions need the playing phase, a human asker and cards in play', () => {
+  const h = harness({ humans: 1, ai: ['ZEN'] });
+  h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
+  assert.equal(h.view().questions, 1, 'not during concentration');
+  h.concentrate();
+  h.engine.dispatch({ type: 'ask_question', playerId: 'ai1' });
+  assert.equal(h.view().questions, 1, 'AI minds never ask');
+  h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
+  assert.equal(h.view().questions, 0);
+});
+
+test('the answer fades after five seconds or as soon as a card lands', () => {
+  const h = harness();
+  h.concentrate();
+  h.rig({ p1: [10, 50], p2: [30, 70] });
+  h.engine.dispatch({ type: 'ask_question', playerId: 'p2' });
+  h.tick(M.QUESTION_GLOW_MS - 10);
+  assert.equal(h.view().questionAnswer.playerId, 'p1');
+  h.tick(10);
+  assert.equal(h.view().questionAnswer, null);
+
+  const k = harness();
+  k.clearLevel(); k.ack();
+  k.concentrate();
+  k.rig({ p1: [10, 50], p2: [30, 70] });
+  k.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
+  k.play('p1');
+  assert.equal(k.view().questionAnswer, null);
+});
+
+test('continue into blind mode keeps question cards; a new run resets them', () => {
+  const h = harness({ humans: 4 });
+  for (let i = 0; i < 8; i++) { h.clearLevel(); if (i < 7) h.ack(); }
+  assert.equal(h.view().questions, 3);
+  h.engine.dispatch({ type: 'continue_blind_mode', requesterId: 'p1' });
+  assert.equal(h.view().questions, 3);
+  h.engine.dispatch({ type: 'restart_game', requesterId: 'p1' });
+  assert.equal(h.view().questions, 1);
+});
+
+test('an AI named by the answer plays promptly', () => {
+  const h = harness({ humans: 1, ai: ['ZEN'] });
+  h.concentrate();
+  h.rig({ p1: [70], ai1: [30] });
+  h.tick(200);
+  h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
+  const elapsed = h.tickUntil(5000, () => h.view().centerPile.length > 0);
+  assert.equal(h.view().centerPile[0].playedByPlayerId, 'ai1');
+  assert.ok(elapsed <= 900, `played ${elapsed}ms after the answer`);
+  assert.ok(M.baseWaitMs(30) > 3000, 'it would otherwise have waited far longer');
+});
+
+test('other AI minds hold back until the named player plays', () => {
+  const h = harness({ humans: 1, ai: ['IMPULSIVE'] });
+  h.concentrate();
+  h.rig({ p1: [10], ai1: [12] });
+  h.engine.dispatch({ type: 'ask_question', playerId: 'p1' });
+  h.tick(20000);
+  assert.equal(h.view().centerPile.length, 0, 'the AI knows it is not next');
+  h.play('p1');
+  const elapsed = h.tickUntil(5000, () => h.view().centerPile.length === 2);
+  assert.ok(elapsed < 1500);
+  assert.equal(h.phase(), 'LEVEL_COMPLETE');
 });
 
 test('four player campaign caps lives at five', () => {
@@ -307,6 +408,63 @@ test('continue into blind mode keeps lives and stars', () => {
   h.engine.dispatch({ type: 'return_to_lobby', requesterId: 'p1' });
   assert.equal(h.phase(), 'LOBBY');
   assert.equal(h.view().isBlindMode, false);
+});
+
+// ------------------------------------------------------------------ Level recap
+
+const recap = (h) => (h.view().levelRecap || []).map((c) => [c.value, c.playerName, c.fate, c.order]);
+
+test('the true card order is revealed only once the level is over', () => {
+  const h = harness();
+  h.concentrate();
+  h.rig({ p1: [30, 10], p2: [40, 20] });
+  h.play('p1'); h.play('p2'); h.play('p1');
+  assert.equal(h.view().levelRecap, null, 'never during play');
+  h.play('p2');
+  assert.equal(h.phase(), 'LEVEL_COMPLETE');
+  assert.deepEqual(recap(h), [[10, 'Ada', 'PLAYED', 1], [20, 'Bea', 'PLAYED', 2], [30, 'Ada', 'PLAYED', 3], [40, 'Bea', 'PLAYED', 4]]);
+  h.ack();
+  assert.equal(h.view().levelRecap, null, 'cleared for the next level');
+});
+
+test('a failed level shows the early plays, lost cards and unplayed cards', () => {
+  const h = harness();
+  h.concentrate();
+  h.rig({ p1: [40, 80], p2: [30, 70, 95] });
+  h.play('p1');
+  assert.equal(h.phase(), 'MISTAKE_REVEAL');
+  assert.equal(h.view().levelRecap, null, 'a mistake is not the end of the level');
+  h.ack();
+  h.play('p1');
+  assert.equal(h.phase(), 'DEFEAT');
+  assert.deepEqual(recap(h), [
+    [30, 'Bea', 'DISCARDED', null],
+    [40, 'Ada', 'MISTAKE', 1],
+    [70, 'Bea', 'DISCARDED', null],
+    [80, 'Ada', 'MISTAKE', 2],
+    [95, 'Bea', 'UNPLAYED', null]
+  ]);
+});
+
+test('throwing star discards are marked in the recap', () => {
+  const h = harness();
+  h.concentrate();
+  h.rig({ p1: [5, 50], p2: [9, 60] });
+  h.propose('p1');
+  h.vote('p2', true);
+  h.play('p1'); h.play('p2');
+  assert.deepEqual(recap(h), [[5, 'Ada', 'STAR', null], [9, 'Bea', 'STAR', null], [50, 'Ada', 'PLAYED', 1], [60, 'Bea', 'PLAYED', 2]]);
+});
+
+test('blind mode recap marks cards that landed out of order', () => {
+  const h = harness({ blind: true });
+  h.concentrate();
+  h.rig({ p1: [10, 50], p2: [30, 40] });
+  h.play('p1'); h.play('p2'); h.play('p1'); h.play('p2');
+  h.tick(4 * M.BLIND_REVEAL_INTERVAL_MS);
+  assert.equal(h.view().levelRecap, null, 'not during the reveal');
+  h.ack();
+  assert.deepEqual(recap(h), [[10, 'Ada', 'PLAYED', 1], [30, 'Bea', 'PLAYED', 2], [40, 'Bea', 'MISTAKE', 4], [50, 'Ada', 'PLAYED', 3]]);
 });
 
 // ------------------------------------------------------------------ Privacy
